@@ -1,0 +1,187 @@
+import type { Task, WorkspaceStatusFile } from '../types';
+import { PRIORITY_LABELS, buildStatusFromTask } from '../utils/taskUtils';
+
+export function buildTaskMarkdown(task: Task): string {
+  const repoLines = task.repos.map(
+    (r) => `- \`${task.code}_${r.name}/\` — base branch: \`${r.baseBranch}\` (task branch: \`${task.branchName}\`, source: \`${r.localPath}\`)`
+  );
+
+  const taskRepoMap = new Map(task.repos.map((r) => [r.repoId, r]));
+  const attachmentLines = task.attachments.length === 0
+    ? ['- _None attached_']
+    : task.attachments.map((att) => {
+        if (att.kind === 'project') {
+          return `- **Project**: ${att.label}`;
+        }
+        if (att.repoId && taskRepoMap.has(att.repoId)) {
+          const repo = taskRepoMap.get(att.repoId)!;
+          const worktreeRel = att.relativePath
+            ? `../${task.code}_${repo.name}/${att.relativePath}`
+            : `../${task.code}_${repo.name}`;
+          return `- **${att.kind}** (\`@${att.label}\`): \`${worktreeRel}\``;
+        }
+        return `- **${att.kind}** (\`@${att.label}\`): \`${att.absolutePath}\``;
+      });
+
+  return `# ${task.code}: ${task.title}
+
+| Field | Value |
+| :--- | :--- |
+| **Task Code** | \`${task.code}\` |
+| **Priority** | ${PRIORITY_LABELS[task.priority]} |
+| **Branch** | \`${task.branchName}\` |
+| **Workspace** | \`${task.workspacePath}\` |
+| **Created** | ${task.createdAt} |
+
+## Description
+${task.description.trim() || task.title}
+
+## Workspace Repositories
+${repoLines.join('\n')}
+
+## Attached Context (\`@\` mentions)
+${attachmentLines.join('\n')}
+
+## Documentation & Status
+- Read \`workdoc/AGENT_PROMPT.md\` before making changes.
+- Write implementation plans in \`workdoc/PLAN.md\`.
+- Log completed steps in \`workdoc/PROGRESS.md\`.
+- Keep \`workdoc/status.json\` updated at every milestone so the Task Manager reflects live progress.
+`;
+}
+
+export function buildAgentPromptMarkdown(task: Task): string {
+  const initialStatus = buildStatusFromTask(task, 'task-manager');
+  return `# Task Manager Sync Instructions (${task.code})
+
+You are working inside the dedicated workspace for task **${task.code} — ${task.title}**.
+The main **AI Task Manager** extension (Antigravity IDE / VS Code / Cursor) watches \`workdoc/status.json\` in real time.
+
+## Required Workflow
+1. **Read context first**: Open \`workdoc/TASK.md\` for the full task description, repositories, and attached \`@\` context paths.
+2. **Plan before coding**: Write your implementation plan in \`workdoc/PLAN.md\`.
+3. **Update status when starting**: Set \`stage\` to \`"in_progress"\` in \`workdoc/status.json\`.
+4. **Log progress**: Append completed milestones, modified files, and test results to \`workdoc/PROGRESS.md\`.
+5. **Update status at every milestone**: Keep \`workdoc/status.json\` valid JSON at all times.
+6. **When blocked**: Set \`stage\` to \`"blocked"\` and explain why in the \`blockers\` array.
+7. **When finishing**:
+   - Moving into final verification/testing/review -> \`stage: "under_completion"\`, \`under_completion: true\`
+   - Implementation complete -> \`stage: "completed"\`, \`is_completed: true\`
+   - Pull request opened -> \`stage: "pr_created"\`, \`is_pr_created: true\`, add link(s) to \`prUrls\`
+   - Deployed to production -> \`stage: "in_production"\`, \`in_production: true\`
+
+## \`workdoc/status.json\` Schema
+Allowed values for \`stage\`:
+\`"created" | "in_progress" | "under_completion" | "completed" | "pr_created" | "in_production" | "blocked"\`
+
+Current template:
+\`\`\`json
+${JSON.stringify(initialStatus, null, 2)}
+\`\`\`
+
+## Quick Start Check
+Before editing repository code:
+- Confirm you are working inside \`${task.code}_<repo_name>/\` on branch \`${task.branchName}\`.
+- Do not modify files outside this workspace unless explicitly instructed.
+`;
+}
+
+export function buildPlanMarkdown(task: Task): string {
+  return `# Implementation Plan — ${task.code}
+
+**Task**: ${task.title}
+
+## Objectives
+- [ ] Review \`workdoc/TASK.md\` and attached context files
+- [ ] Break down changes across workspace repos: ${task.repos.map((r) => `\`${task.code}_${r.name}\``).join(', ')}
+
+## Steps
+1. _Add detailed plan steps here._
+
+## Verification Plan
+- _Tests, build checks, and manual verification steps._
+`;
+}
+
+export function buildProgressMarkdown(task: Task): string {
+  return `# Progress Log — ${task.code}
+
+## ${new Date().toISOString().slice(0, 10)}
+- Workspace created with repos: ${task.repos.map((r) => `\`${task.code}_${r.name}\` (${r.baseBranch})`).join(', ')}
+- Initial branch: \`${task.branchName}\`
+`;
+}
+
+export function buildAgentsPointerMarkdown(task: Task): string {
+  return `# Workspace Instructions (${task.code})
+
+This workspace is managed by **AI Task Manager** (auto-loaded by Antigravity and compatible agents).
+Before starting work, read:
+- \`workdoc/TASK.md\` — task details, repos, and attached \`@\` context
+- \`workdoc/AGENT_PROMPT.md\` — exact instructions for updating \`workdoc/status.json\`, \`workdoc/PLAN.md\`, and \`workdoc/PROGRESS.md\`
+
+Always update \`workdoc/status.json\` when starting work, making major progress, encountering blockers, entering final verification (\`under_completion\`), completing implementation (\`completed\`), opening PRs (\`pr_created\`), or deploying to production (\`in_production\`).
+Work only inside the \`${task.code}_<repo_name>/\` worktree directories on branch \`${task.branchName}\`.
+`;
+}
+
+export function buildClaudePointerMarkdown(task: Task): string {
+  return `# Workspace Instructions (${task.code})
+
+This workspace is managed by **AI Task Manager**.
+Before starting work, read:
+- \`workdoc/TASK.md\` — task details, repos, and attached context
+- \`workdoc/AGENT_PROMPT.md\` — exact instructions for updating \`workdoc/status.json\`, \`workdoc/PLAN.md\`, and \`workdoc/PROGRESS.md\`
+
+Always update \`workdoc/status.json\` when starting work, making major progress, encountering blockers, finishing implementation, opening PRs, or deploying to production.
+`;
+}
+
+export function buildCursorRuleMdc(task: Task): string {
+  return `---
+description: AI Task Manager sync instructions for ${task.code}
+globs:
+alwaysApply: true
+---
+
+This workspace is managed by **AI Task Manager** for task **${task.code}: ${task.title}**.
+
+1. Read \`workdoc/TASK.md\` and \`workdoc/AGENT_PROMPT.md\` before making changes.
+2. Record plans in \`workdoc/PLAN.md\` and completed work in \`workdoc/PROGRESS.md\`.
+3. Update \`workdoc/status.json\` at every milestone (\`in_progress\`, \`under_completion\`, \`completed\`, \`pr_created\`, \`in_production\`, or \`blocked\`).
+4. Work only inside the \`${task.code}_<repo_name>/\` worktree directories on branch \`${task.branchName}\`.
+`;
+}
+
+export function buildCodeWorkspaceJson(task: Task): string {
+  const folders = [
+    ...task.repos.map((r) => ({
+      name: `${task.code}_${r.name}`,
+      path: `./${task.code}_${r.name}`,
+    })),
+    {
+      name: 'workdoc',
+      path: './workdoc',
+    },
+  ];
+  return JSON.stringify(
+    {
+      folders,
+      settings: {
+        'files.watcherExclude': {
+          '**/node_modules/**': true,
+        },
+      },
+    },
+    null,
+    2
+  );
+}
+
+export function buildStarterPrompt(task: Task): string {
+  return `Read workdoc/AGENT_PROMPT.md and workdoc/TASK.md in this workspace (${task.code}: ${task.title}). Write your plan to workdoc/PLAN.md, update workdoc/status.json to "in_progress", and keep workdoc/PROGRESS.md and workdoc/status.json updated as you work.`;
+}
+
+export function buildInitialStatus(task: Task): WorkspaceStatusFile {
+  return buildStatusFromTask(task, 'task-manager');
+}

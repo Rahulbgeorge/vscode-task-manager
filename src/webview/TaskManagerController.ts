@@ -1,0 +1,712 @@
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { ContextIndexer } from '../services/ContextIndexer';
+import { GitWorktreeService } from '../services/GitWorktreeService';
+import { LauncherService } from '../services/LauncherService';
+import { RepoDiscoveryService } from '../services/RepoDiscoveryService';
+import { StatusWatcher } from '../services/StatusWatcher';
+import { WorkspaceProvisioner } from '../services/WorkspaceProvisioner';
+import { TaskStore } from '../store/TaskStore';
+import { buildStarterPrompt } from '../templates/workdocTemplates';
+import type {
+  AppSnapshot,
+  ClientMessage,
+  ExtensionSettings,
+  HostMessage,
+  Project,
+  Task,
+  WorkspaceStatusFile,
+} from '../types';
+import {
+  STAGE_LABELS,
+  buildStatusFromTask,
+  defaultProgressForStage,
+  expandTilde,
+  isValidTaskCode,
+  normalizeTaskCode,
+  stageToFlags,
+} from '../utils/taskUtils';
+import { buildWebviewHtml } from './WebviewHtml';
+
+export class TaskManagerController implements vscode.Disposable {
+  private readonly store: TaskStore;
+  private readonly discovery = new RepoDiscoveryService();
+  private readonly indexer = new ContextIndexer();
+  private readonly gitService = new GitWorktreeService();
+  private readonly provisioner = new WorkspaceProvisioner(this.gitService);
+  private readonly launcher = new LauncherService();
+  private readonly watcher: StatusWatcher;
+
+  private readonly webviews = new Set<vscode.Webview>();
+  private dashboardPanel?: vscode.WebviewPanel;
+  private statusBarItem: vscode.StatusBarItem;
+  private scanning = false;
+  private lastScanError?: string;
+  private disposables: vscode.Disposable[] = [];
+
+  constructor(private readonly context: vscode.ExtensionContext) {
+    const initialSettings = this.getSettings();
+    this.store = new TaskStore(initialSettings.dataDir);
+
+    this.watcher = new StatusWatcher({
+      onStatusUpdate: (taskId, status, checked) => this.handleWatchedStatus(taskId, status, checked),
+      onSyncError: (taskId, error) => this.handleWatchError(taskId, error),
+    });
+
+    this.statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+    this.statusBarItem.command = 'aiTaskManager.openDashboard';
+    this.statusBarItem.show();
+    this.disposables.push(this.statusBarItem);
+
+    const unsubscribe = this.store.onChange(() => {
+      this.watcher.syncWatches(this.store.getTasks());
+      this.updateStatusBar();
+      this.broadcastState();
+    });
+    this.disposables.push({ dispose: unsubscribe });
+
+    this.disposables.push(
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (!e.affectsConfiguration('aiTaskManager')) return;
+        const next = this.getSettings();
+        this.store.setDataDir(next.dataDir);
+        if (e.affectsConfiguration('aiTaskManager.repoRoots') || e.affectsConfiguration('aiTaskManager.repoScanDepth')) {
+          void this.rescanRepos();
+        } else {
+          this.broadcastState();
+        }
+      })
+    );
+
+    this.watcher.syncWatches(this.store.getTasks());
+    this.updateStatusBar();
+
+    // Background repo discovery on activation if folder spaces are configured
+    if (initialSettings.repoRoots.length > 0) {
+      void this.rescanRepos();
+    }
+  }
+
+  public getSettings(): ExtensionSettings {
+    const cfg = vscode.workspace.getConfiguration('aiTaskManager');
+    return {
+      repoRoots: cfg.get<string[]>('repoRoots', []),
+      repoScanDepth: cfg.get<number>('repoScanDepth', 3),
+      defaultBaseBranch: cfg.get<string>('defaultBaseBranch', 'development'),
+      editor: cfg.get<'antigravity' | 'cursor' | 'code' | 'custom'>('editor', 'antigravity'),
+      customEditorPath: cfg.get<string>('customEditorPath', ''),
+      workspacesRoot: cfg.get<string>('workspacesRoot', '~/ai-task-workspaces'),
+      dataDir: cfg.get<string>('dataDir', '~/.ai-task-manager'),
+      launchCommand: cfg.get<string>('launchCommand', 'claude'),
+      autoLaunchOnCreate: cfg.get<boolean>('autoLaunchOnCreate', true),
+      fetchBeforeWorktree: cfg.get<boolean>('fetchBeforeWorktree', true),
+      notifyOnStageChange: cfg.get<boolean>('notifyOnStageChange', true),
+    };
+  }
+
+  public attachSidebarView(webviewView: vscode.WebviewView): void {
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.file(path.join(this.context.extensionUri.fsPath, 'dist', 'webview'))],
+    };
+    webviewView.webview.html = buildWebviewHtml(webviewView.webview, this.context.extensionUri, 'sidebar');
+    this.registerWebview(webviewView.webview);
+
+    webviewView.onDidDispose(() => {
+      this.webviews.delete(webviewView.webview);
+    });
+  }
+
+  public openDashboard(navigate?: 'tasks' | 'newTask' | 'settings' | 'projects'): void {
+    if (this.dashboardPanel) {
+      this.dashboardPanel.reveal(vscode.ViewColumn.One);
+      if (navigate) {
+        this.post(this.dashboardPanel.webview, { type: 'navigate', view: navigate });
+      }
+      return;
+    }
+
+    const panel = vscode.window.createWebviewPanel(
+      'aiTaskManager.dashboard',
+      'AI Task Manager',
+      vscode.ViewColumn.One,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [vscode.Uri.file(path.join(this.context.extensionUri.fsPath, 'dist', 'webview'))],
+      }
+    );
+
+    panel.iconPath = vscode.Uri.file(path.join(this.context.extensionUri.fsPath, 'media', 'icon.svg'));
+    panel.webview.html = buildWebviewHtml(panel.webview, this.context.extensionUri, 'dashboard');
+    this.dashboardPanel = panel;
+    this.registerWebview(panel.webview);
+
+    if (navigate) {
+      setTimeout(() => {
+        this.post(panel.webview, { type: 'navigate', view: navigate });
+      }, 250);
+    }
+
+    panel.onDidDispose(() => {
+      this.webviews.delete(panel.webview);
+      this.dashboardPanel = undefined;
+    });
+  }
+
+  private registerWebview(webview: vscode.Webview): void {
+    this.webviews.add(webview);
+    const sub = webview.onDidReceiveMessage((msg: ClientMessage) => {
+      void this.handleMessage(webview, msg);
+    });
+    this.disposables.push(sub);
+  }
+
+  private post(webview: vscode.Webview, msg: HostMessage): void {
+    void webview.postMessage(msg);
+  }
+
+  private broadcast(msg: HostMessage): void {
+    for (const wv of this.webviews) {
+      this.post(wv, msg);
+    }
+  }
+
+  private getSnapshot(): AppSnapshot {
+    const settings = this.getSettings();
+    const repos = this.store.getRepos();
+    return {
+      tasks: this.store.getTasks(),
+      projects: this.store.getProjects(),
+      repos,
+      branchOverrides: this.store.getBranchOverrides(),
+      settings,
+      rootSummaries: this.discovery.summarizeRoots(settings.repoRoots, repos),
+      scanning: this.scanning,
+      lastScanAt: this.store.getLastScanAt(),
+      lastScanError: this.lastScanError,
+    };
+  }
+
+  private broadcastState(): void {
+    this.broadcast({ type: 'state', snapshot: this.getSnapshot() });
+  }
+
+  private updateStatusBar(): void {
+    const active = this.store.getTasks().filter((t) => !t.archived);
+    const done = active.filter((t) => t.checked || t.stage === 'completed' || t.stage === 'pr_created' || t.stage === 'in_production').length;
+    const blocked = active.filter((t) => t.stage === 'blocked' || Boolean(t.syncError)).length;
+    const suffix = blocked > 0 ? ` · ${blocked}⚠` : '';
+    this.statusBarItem.text = `$(checklist) Tasks: ${done}/${active.length}${suffix}`;
+    this.statusBarItem.tooltip = 'Open AI Task Manager Dashboard';
+  }
+
+  public async rescanRepos(): Promise<void> {
+    if (this.scanning) return;
+    const settings = this.getSettings();
+    this.scanning = true;
+    this.lastScanError = undefined;
+    this.broadcastState();
+
+    try {
+      const result = await this.discovery.scan({
+        repoRoots: settings.repoRoots,
+        maxDepth: settings.repoScanDepth,
+        defaultBaseBranch: settings.defaultBaseBranch,
+        workspacesRoot: settings.workspacesRoot,
+      });
+      this.indexer.invalidate();
+      this.store.setDiscoveredRepos(result.repos, result.scannedAt);
+    } catch (err) {
+      this.lastScanError = err instanceof Error ? err.message : String(err);
+      vscode.window.showErrorMessage(`Repo scan failed: ${this.lastScanError}`);
+    } finally {
+      this.scanning = false;
+      this.broadcastState();
+    }
+  }
+
+  private handleWatchedStatus(taskId: string, status: WorkspaceStatusFile, checked: boolean): void {
+    const prev = this.store.getTaskById(taskId);
+    if (!prev) return;
+
+    const stageChanged = prev.stage !== status.stage;
+    const next = this.store.updateTask(taskId, (t) => ({
+      ...t,
+      stage: status.stage,
+      checked,
+      progressPercent: status.progressPercent,
+      statusSummary: status.summary,
+      prUrls: status.prUrls,
+      blockers: status.blockers,
+      syncError: undefined,
+      lastSyncedAt: new Date().toISOString(),
+      updatedAt: status.updatedAt || new Date().toISOString(),
+    }));
+
+    if (next && stageChanged && this.getSettings().notifyOnStageChange) {
+      vscode.window.showInformationMessage(
+        `${next.code} moved to ${STAGE_LABELS[next.stage]}${next.statusSummary ? ` — ${next.statusSummary}` : ''}`
+      );
+    }
+  }
+
+  private handleWatchError(taskId: string, errorMessage: string): void {
+    this.store.updateTask(taskId, (t) => ({
+      ...t,
+      syncError: errorMessage,
+      lastSyncedAt: new Date().toISOString(),
+    }));
+  }
+
+  private async handleMessage(webview: vscode.Webview, msg: ClientMessage): Promise<void> {
+    switch (msg.type) {
+      case 'ready':
+      case 'refresh': {
+        this.post(webview, { type: 'state', snapshot: this.getSnapshot() });
+        return;
+      }
+
+      case 'openDashboard': {
+        this.openDashboard();
+        return;
+      }
+
+      case 'rescanRepos': {
+        await this.rescanRepos();
+        return;
+      }
+
+      case 'searchMentions': {
+        const items = await this.indexer.search({
+          query: msg.query,
+          repos: this.store.getRepos(),
+          projects: this.store.getProjects(),
+          branchOverrides: this.store.getBranchOverrides(),
+          limit: 30,
+        });
+        this.post(webview, { type: 'mentionsResult', requestId: msg.requestId, items });
+        return;
+      }
+
+      case 'createTask': {
+        await this.handleCreateTask(webview, msg);
+        return;
+      }
+
+      case 'updateTask': {
+        this.handleUpdateTask(webview, msg);
+        return;
+      }
+
+      case 'deleteTask': {
+        await this.handleDeleteTask(webview, msg);
+        return;
+      }
+
+      case 'launchTask': {
+        await this.handleLaunchTask(webview, msg);
+        return;
+      }
+
+      case 'openWorkdocFile': {
+        const task = this.store.getTaskById(msg.taskId);
+        if (!task) return;
+        const target = path.join(task.workspacePath, 'workdoc', msg.file);
+        if (!fs.existsSync(target)) {
+          vscode.window.showWarningMessage(`File not found: ${target}`);
+          return;
+        }
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+        await vscode.window.showTextDocument(doc, { preview: false });
+        return;
+      }
+
+      case 'openWorkdocFolder': {
+        const task = this.store.getTaskById(msg.taskId);
+        if (!task) return;
+        const dir = path.join(task.workspacePath, 'workdoc');
+        if (fs.existsSync(dir)) {
+          await vscode.env.openExternal(vscode.Uri.file(dir));
+        }
+        return;
+      }
+
+      case 'copyStarterPrompt': {
+        const task = this.store.getTaskById(msg.taskId);
+        if (!task) return;
+        await vscode.env.clipboard.writeText(buildStarterPrompt(task));
+        this.post(webview, { type: 'toast', level: 'info', message: `Copied starter prompt for ${task.code}.` });
+        return;
+      }
+
+      case 'resyncTaskStatus': {
+        const task = this.store.getTaskById(msg.taskId);
+        if (!task) return;
+        this.watcher.resyncTask(task);
+        this.post(webview, { type: 'toast', level: 'info', message: `Resynced status for ${task.code}.` });
+        return;
+      }
+
+      case 'saveSettings': {
+        await this.handleSaveSettings(webview, msg.requestId, msg.settings);
+        return;
+      }
+
+      case 'pickFolder': {
+        const picked = await vscode.window.showOpenDialog({
+          canSelectFolders: msg.purpose !== 'customEditor',
+          canSelectFiles: msg.purpose === 'customEditor',
+          canSelectMany: false,
+          openLabel:
+            msg.purpose === 'repoRoot'
+              ? 'Select Repo Folder Space'
+              : msg.purpose === 'existingFolder'
+                ? 'Select Existing Folder'
+                : 'Select',
+        });
+        this.post(webview, {
+          type: 'folderPicked',
+          requestId: msg.requestId,
+          path: picked && picked[0] ? picked[0].fsPath : null,
+        });
+        return;
+      }
+
+      case 'setRepoBranchOverride': {
+        this.store.setBranchOverride(msg.repoId, msg.branch);
+        return;
+      }
+
+      case 'saveProject': {
+        const name = msg.project.name.trim();
+        if (!name) {
+          this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Project name is required.' });
+          return;
+        }
+        const now = new Date().toISOString();
+        const existing = msg.project.id ? this.store.getProjects().find((p) => p.id === msg.project.id) : undefined;
+        const project: Project = {
+          id: existing?.id || crypto.randomUUID(),
+          name,
+          repoIds: Array.from(new Set(msg.project.repoIds)),
+          createdAt: existing?.createdAt || now,
+          updatedAt: now,
+        };
+        this.store.saveProject(project);
+        this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: `Saved project "${project.name}".` });
+        return;
+      }
+
+      case 'deleteProject': {
+        this.store.deleteProject(msg.projectId);
+        this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: 'Project deleted.' });
+        return;
+      }
+    }
+  }
+
+  private async handleCreateTask(
+    webview: vscode.Webview,
+    msg: Extract<ClientMessage, { type: 'createTask' }>
+  ): Promise<void> {
+    const { payload } = msg;
+    const title = payload.title.trim();
+    const code = normalizeTaskCode(payload.code);
+
+    if (!title) {
+      this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Task title is required.' });
+      return;
+    }
+    if (!isValidTaskCode(code)) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: false,
+        error: 'Task code must be exactly 5 alphanumeric characters (e.g., SEC01).',
+      });
+      return;
+    }
+    if (this.store.getTaskByCode(code)) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: false,
+        error: `Task code "${code}" is already in use.`,
+      });
+      return;
+    }
+    if (!payload.repos || payload.repos.length === 0) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: false,
+        error: 'Select at least one repository (type @repo_name) for the dedicated workspace.',
+      });
+      return;
+    }
+
+    const settings = this.getSettings();
+    const { workspacePath, workspaceFile } = this.provisioner.computeWorkspacePaths(
+      settings.workspacesRoot,
+      code,
+      title
+    );
+    const now = new Date().toISOString();
+    const resolvedRepos = payload.repos.map((r) => ({
+      ...r,
+      localPath: path.resolve(expandTilde(r.localPath, os.homedir())),
+      name: r.name.trim(),
+      baseBranch: r.baseBranch.trim() || settings.defaultBaseBranch || 'development',
+    }));
+    const hadNewOrInitRepo = resolvedRepos.some((r) => r.mode === 'new_repo' || r.mode === 'init_existing');
+
+    const task: Task = {
+      id: crypto.randomUUID(),
+      code,
+      title,
+      description: payload.description.trim(),
+      priority: payload.priority,
+      checked: false,
+      stage: 'created',
+      projectId: payload.projectId || undefined,
+      repos: resolvedRepos,
+      workspacePath,
+      workspaceFile,
+      branchName: `task/${code}`,
+      attachments: payload.attachments,
+      prUrls: [],
+      progressPercent: 0,
+      statusSummary: 'Workspace provisioned and ready to start.',
+      blockers: [],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    try {
+      const provResult = await this.provisioner.provision(task, settings.fetchBeforeWorktree);
+      this.store.addTask(task);
+
+      // Re-index discovered repos so any newly initialized repo immediately appears in @repo_name lookup
+      if (hadNewOrInitRepo && settings.repoRoots.length > 0) {
+        void this.rescanRepos();
+      }
+
+      let launchMsg = '';
+      if (payload.launchAfterCreate) {
+        try {
+          const launchRes = await this.launcher.launchTask(task, settings, {
+            withCli: Boolean(settings.launchCommand.trim()),
+          });
+          launchMsg = ` Launched in ${launchRes.launchedEditor}${launchRes.launchedCli ? ` + ${settings.launchCommand}` : ''}.`;
+          if (launchRes.warning) {
+            vscode.window.showWarningMessage(launchRes.warning);
+          }
+        } catch (launchErr) {
+          vscode.window.showWarningMessage(
+            `Task created, but launch failed: ${launchErr instanceof Error ? launchErr.message : String(launchErr)}`
+          );
+        }
+      }
+
+      if (provResult.warnings.length > 0) {
+        vscode.window.showWarningMessage(`${code}: ${provResult.warnings.join(' | ')}`);
+      }
+
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: true,
+        message: `Created ${code} with ${task.repos.length} repo worktree${task.repos.length === 1 ? '' : 's'}.${launchMsg}`,
+        data: { taskId: task.id },
+      });
+    } catch (err) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private handleUpdateTask(
+    webview: vscode.Webview,
+    msg: Extract<ClientMessage, { type: 'updateTask' }>
+  ): void {
+    const { payload } = msg;
+    const prev = this.store.getTaskById(payload.id);
+    if (!prev) {
+      this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Task not found.' });
+      return;
+    }
+
+    let nextStage = payload.stage ?? prev.stage;
+    let nextChecked = payload.checked ?? prev.checked;
+
+    if (payload.checked !== undefined && payload.stage === undefined) {
+      if (payload.checked && !stageToFlags(prev.stage).is_completed) {
+        nextStage = 'completed';
+      } else if (!payload.checked && (prev.stage === 'completed' || prev.stage === 'in_production')) {
+        nextStage = 'in_progress';
+      }
+    } else if (payload.stage !== undefined && payload.checked === undefined) {
+      nextChecked = stageToFlags(payload.stage).is_completed;
+    }
+
+    const nextProgress = payload.progressPercent !== undefined
+      ? Math.max(0, Math.min(100, Math.round(payload.progressPercent)))
+      : payload.stage !== undefined && payload.stage !== prev.stage
+        ? defaultProgressForStage(nextStage)
+        : prev.progressPercent;
+
+    const updated = this.store.updateTask(payload.id, (t) => ({
+      ...t,
+      title: payload.title !== undefined ? payload.title.trim() || t.title : t.title,
+      description: payload.description !== undefined ? payload.description : t.description,
+      priority: payload.priority ?? t.priority,
+      checked: nextChecked,
+      stage: nextStage,
+      projectId: payload.projectId === null ? undefined : payload.projectId ?? t.projectId,
+      attachments: payload.attachments ?? t.attachments,
+      prUrls: payload.prUrls ?? t.prUrls,
+      statusSummary: payload.statusSummary ?? t.statusSummary,
+      progressPercent: nextProgress,
+      archived: payload.archived ?? t.archived,
+      updatedAt: new Date().toISOString(),
+    }));
+
+    if (updated) {
+      // Sync stage/checkbox/summary back to workdoc/status.json so both sides stay aligned
+      if (
+        payload.stage !== undefined ||
+        payload.checked !== undefined ||
+        payload.statusSummary !== undefined ||
+        payload.prUrls !== undefined ||
+        payload.progressPercent !== undefined
+      ) {
+        this.watcher.ignoreBriefly(updated.id);
+        try {
+          this.provisioner.writeStatusFile(updated.workspacePath, buildStatusFromTask(updated, 'task-manager'));
+        } catch {
+          // ignore if workspace was moved/deleted
+        }
+      }
+      if (payload.title !== undefined || payload.description !== undefined || payload.attachments !== undefined || payload.priority !== undefined) {
+        try {
+          this.provisioner.updateTaskMarkdown(updated);
+        } catch {
+          // ignore if workspace was moved/deleted
+        }
+      }
+    }
+
+    this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true });
+  }
+
+  private async handleDeleteTask(
+    webview: vscode.Webview,
+    msg: Extract<ClientMessage, { type: 'deleteTask' }>
+  ): Promise<void> {
+    const task = this.store.getTaskById(msg.taskId);
+    if (!task) {
+      this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Task not found.' });
+      return;
+    }
+
+    try {
+      if (msg.removeWorktrees) {
+        await this.provisioner.cleanupWorkspace(task);
+      }
+      this.store.deleteTask(task.id);
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: true,
+        message: msg.removeWorktrees ? `Deleted ${task.code} and removed its worktrees.` : `Removed ${task.code} from Task Manager.`,
+      });
+    } catch (err) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private async handleLaunchTask(
+    webview: vscode.Webview,
+    msg: Extract<ClientMessage, { type: 'launchTask' }>
+  ): Promise<void> {
+    const task = this.store.getTaskById(msg.taskId);
+    if (!task) {
+      this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Task not found.' });
+      return;
+    }
+
+    try {
+      const settings = this.getSettings();
+      const res = await this.launcher.launchTask(task, settings, { withCli: msg.withCli });
+      if (res.warning) {
+        this.post(webview, { type: 'toast', level: 'warning', message: res.warning });
+      }
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: true,
+        message: `Opened ${task.code} in ${res.launchedEditor}${res.launchedCli ? ` + terminal` : ''}${res.promptCopied ? ' (starter prompt copied)' : ''}.`,
+      });
+    } catch (err) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private async handleSaveSettings(
+    webview: vscode.Webview,
+    requestId: string,
+    partial: Partial<ExtensionSettings>
+  ): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('aiTaskManager');
+    const entries = Object.entries(partial) as Array<[keyof ExtensionSettings, ExtensionSettings[keyof ExtensionSettings]]>;
+    try {
+      for (const [key, value] of entries) {
+        if (value === undefined) continue;
+        await cfg.update(key, value, vscode.ConfigurationTarget.Global);
+      }
+      if (partial.dataDir) {
+        this.store.setDataDir(partial.dataDir);
+      }
+      if (partial.repoRoots || partial.repoScanDepth !== undefined || partial.defaultBaseBranch) {
+        void this.rescanRepos();
+      } else {
+        this.broadcastState();
+      }
+      this.post(webview, { type: 'actionResult', requestId, ok: true, message: 'Settings saved.' });
+    } catch (err) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  public dispose(): void {
+    this.watcher.dispose();
+    this.dashboardPanel?.dispose();
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+  }
+}

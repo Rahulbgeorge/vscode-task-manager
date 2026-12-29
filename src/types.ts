@@ -1,0 +1,203 @@
+export type Priority = 'P0' | 'P1' | 'P2' | 'P3';
+
+export type LifecycleStage =
+  | 'created'
+  | 'in_progress'
+  | 'under_completion'
+  | 'completed'
+  | 'pr_created'
+  | 'in_production'
+  | 'blocked';
+
+export type EditorChoice = 'antigravity' | 'cursor' | 'code' | 'custom';
+
+export interface DiscoveredRepo {
+  id: string;
+  name: string;
+  localPath: string;
+  rootSpace: string;
+  relativeGroup: string;
+  baseBranch: string;
+  remoteName: string;
+  isWorktree: boolean;
+  lastScannedAt: string;
+}
+
+export interface RepoBranchOverride {
+  [repoId: string]: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  repoIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContextAttachment {
+  id: string;
+  kind: 'project' | 'repo' | 'folder' | 'file';
+  label: string;
+  repoId?: string;
+  repoName?: string;
+  absolutePath: string;
+  relativePath?: string;
+}
+
+export type TaskRepoMode = 'existing' | 'new_repo' | 'init_existing';
+
+export interface TaskRepoRef {
+  repoId: string;
+  name: string;
+  localPath: string;
+  baseBranch: string;
+  remoteName: string;
+  mode?: TaskRepoMode;
+}
+
+export interface WorkspaceStatusFile {
+  schemaVersion: 1;
+  taskCode: string;
+  stage: LifecycleStage;
+  is_completed: boolean;
+  under_completion: boolean;
+  is_pr_created: boolean;
+  in_production: boolean;
+  progressPercent: number;
+  summary: string;
+  prUrls: string[];
+  blockers: string[];
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface Task {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  priority: Priority;
+  checked: boolean;
+  stage: LifecycleStage;
+  projectId?: string;
+  repos: TaskRepoRef[];
+  workspacePath: string;
+  workspaceFile: string;
+  branchName: string;
+  attachments: ContextAttachment[];
+  prUrls: string[];
+  progressPercent: number;
+  statusSummary: string;
+  blockers: string[];
+  syncError?: string;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastSyncedAt?: string;
+}
+
+export interface ExtensionSettings {
+  repoRoots: string[];
+  repoScanDepth: number;
+  defaultBaseBranch: string;
+  editor: EditorChoice;
+  customEditorPath: string;
+  workspacesRoot: string;
+  dataDir: string;
+  launchCommand: string;
+  autoLaunchOnCreate: boolean;
+  fetchBeforeWorktree: boolean;
+  notifyOnStageChange: boolean;
+}
+
+export interface MentionItem {
+  id: string;
+  kind: 'project' | 'repo' | 'folder' | 'file';
+  token: string;
+  label: string;
+  subtitle: string;
+  repoId?: string;
+  repoName?: string;
+  absolutePath: string;
+  relativePath?: string;
+  baseBranch?: string;
+  remoteName?: string;
+  projectRepoIds?: string[];
+}
+
+export interface RootSpaceSummary {
+  path: string;
+  exists: boolean;
+  repoCount: number;
+}
+
+export interface AppSnapshot {
+  tasks: Task[];
+  projects: Project[];
+  repos: DiscoveredRepo[];
+  branchOverrides: RepoBranchOverride;
+  settings: ExtensionSettings;
+  rootSummaries: RootSpaceSummary[];
+  scanning: boolean;
+  lastScanAt?: string;
+  lastScanError?: string;
+}
+
+export interface CreateTaskPayload {
+  code: string;
+  title: string;
+  description: string;
+  priority: Priority;
+  projectId?: string;
+  repos: TaskRepoRef[];
+  attachments: ContextAttachment[];
+  launchAfterCreate: boolean;
+}
+
+export interface UpdateTaskPayload {
+  id: string;
+  title?: string;
+  description?: string;
+  priority?: Priority;
+  checked?: boolean;
+  stage?: LifecycleStage;
+  projectId?: string | null;
+  attachments?: ContextAttachment[];
+  prUrls?: string[];
+  statusSummary?: string;
+  progressPercent?: number;
+  archived?: boolean;
+}
+
+export type WorkdocFileKey = 'TASK.md' | 'AGENT_PROMPT.md' | 'PLAN.md' | 'PROGRESS.md' | 'status.json';
+
+// Webview -> Extension Host messages
+export type ClientMessage =
+  | { type: 'ready' }
+  | { type: 'refresh' }
+  | { type: 'rescanRepos' }
+  | { type: 'searchMentions'; requestId: string; query: string }
+  | { type: 'createTask'; requestId: string; payload: CreateTaskPayload }
+  | { type: 'updateTask'; requestId: string; payload: UpdateTaskPayload }
+  | { type: 'deleteTask'; requestId: string; taskId: string; removeWorktrees: boolean }
+  | { type: 'launchTask'; requestId: string; taskId: string; withCli: boolean }
+  | { type: 'openWorkdocFile'; taskId: string; file: WorkdocFileKey }
+  | { type: 'openWorkdocFolder'; taskId: string }
+  | { type: 'copyStarterPrompt'; taskId: string }
+  | { type: 'resyncTaskStatus'; taskId: string }
+  | { type: 'saveSettings'; requestId: string; settings: Partial<ExtensionSettings> }
+  | { type: 'pickFolder'; requestId: string; purpose: 'repoRoot' | 'workspacesRoot' | 'customEditor' | 'existingFolder' }
+  | { type: 'setRepoBranchOverride'; repoId: string; branch: string }
+  | { type: 'saveProject'; requestId: string; project: { id?: string; name: string; repoIds: string[] } }
+  | { type: 'deleteProject'; requestId: string; projectId: string }
+  | { type: 'openDashboard' };
+
+// Extension Host -> Webview messages
+export type HostMessage =
+  | { type: 'state'; snapshot: AppSnapshot }
+  | { type: 'mentionsResult'; requestId: string; items: MentionItem[] }
+  | { type: 'actionResult'; requestId: string; ok: boolean; message?: string; error?: string; data?: unknown }
+  | { type: 'folderPicked'; requestId: string; path: string | null }
+  | { type: 'navigate'; view: 'tasks' | 'newTask' | 'settings' | 'projects' }
+  | { type: 'toast'; level: 'info' | 'warning' | 'error'; message: string };

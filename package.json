@@ -1,0 +1,172 @@
+{
+  "name": "ai-task-manager",
+  "displayName": "AI Task Manager",
+  "description": "Manage parallel multi-repo AI coding tasks with isolated git worktrees, workdoc status sync, and @repo_name discovery.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:aiTaskManager.sidebarView",
+    "onCommand:aiTaskManager.openDashboard",
+    "onCommand:aiTaskManager.newTask",
+    "onCommand:aiTaskManager.rescanRepos"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ai-task-manager",
+          "title": "AI Task Manager",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "ai-task-manager": [
+        {
+          "id": "aiTaskManager.sidebarView",
+          "name": "Tasks",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "aiTaskManager.openDashboard",
+        "title": "AI Task Manager: Open Dashboard",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "aiTaskManager.newTask",
+        "title": "AI Task Manager: New Task",
+        "icon": "$(add)"
+      },
+      {
+        "command": "aiTaskManager.rescanRepos",
+        "title": "AI Task Manager: Rescan Repo Folder Spaces",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "aiTaskManager.openSettings",
+        "title": "AI Task Manager: Open Settings",
+        "icon": "$(gear)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "aiTaskManager.openDashboard",
+          "when": "view == aiTaskManager.sidebarView",
+          "group": "navigation"
+        },
+        {
+          "command": "aiTaskManager.rescanRepos",
+          "when": "view == aiTaskManager.sidebarView",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AI Task Manager",
+      "properties": {
+        "aiTaskManager.repoRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Parent folder paths ('folder spaces') scanned recursively to auto-discover git repositories for @repo_name lookup."
+        },
+        "aiTaskManager.repoScanDepth": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Maximum directory depth when scanning repoRoots for .git repositories."
+        },
+        "aiTaskManager.defaultBaseBranch": {
+          "type": "string",
+          "default": "development",
+          "description": "Preferred base branch when auto-detecting a repo's branch (falls back to develop, main, master, or HEAD)."
+        },
+        "aiTaskManager.editor": {
+          "type": "string",
+          "enum": [
+            "antigravity",
+            "cursor",
+            "code",
+            "custom"
+          ],
+          "default": "antigravity",
+          "description": "Target editor used to launch dedicated task workspaces (Antigravity IDE, Cursor, VS Code, or custom path)."
+        },
+        "aiTaskManager.customEditorPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to editor executable when aiTaskManager.editor is set to 'custom'."
+        },
+        "aiTaskManager.workspacesRoot": {
+          "type": "string",
+          "default": "~/ai-task-workspaces",
+          "description": "Parent directory where isolated <CODE>_<slug> task workspaces are created."
+        },
+        "aiTaskManager.dataDir": {
+          "type": "string",
+          "default": "~/.ai-task-manager",
+          "description": "Directory storing tasks.json, projects.json, and repo-index.json."
+        },
+        "aiTaskManager.launchCommand": {
+          "type": "string",
+          "default": "claude",
+          "description": "Optional CLI command launched in a terminal scoped to the task workspace (e.g., agy, claude, or leave blank to use the editor's built-in agent)."
+        },
+        "aiTaskManager.autoLaunchOnCreate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically open the workspace and launcher after creating a task."
+        },
+        "aiTaskManager.fetchBeforeWorktree": {
+          "type": "boolean",
+          "default": true,
+          "description": "Attempt git fetch on the remote base branch before creating a worktree (skipped gracefully if offline)."
+        },
+        "aiTaskManager.notifyOnStageChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification toast when a task workspace updates its lifecycle stage in workdoc/status.json."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "npm run build:ext && npm run build:webview",
+    "build:ext": "node esbuild.mjs",
+    "build:webview": "vite build",
+    "watch:ext": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.webview.json",
+    "test": "node --test dist-test/*.test.js",
+    "pretest": "node esbuild.mjs --tests",
+    "package": "npm run build && npx @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.25.0",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
