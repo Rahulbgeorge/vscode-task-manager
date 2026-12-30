@@ -15,12 +15,21 @@ export const LIFECYCLE_STAGES: LifecycleStage[] = [
 export const STAGE_LABELS: Record<LifecycleStage, string> = {
   created: 'Created',
   in_progress: 'In Progress',
-  under_completion: 'Under Completion',
+  under_completion: 'Completed Coding',
   completed: 'Completed',
   pr_created: 'PR Created',
   in_production: 'In Production',
   blocked: 'Blocked',
 };
+
+export const PIPELINE_STAGES: LifecycleStage[] = [
+  'created',
+  'in_progress',
+  'under_completion',
+  'pr_created',
+  'completed',
+  'in_production',
+];
 
 export const PRIORITY_LABELS: Record<Priority, string> = {
   P0: 'P0 · Critical',
@@ -105,7 +114,7 @@ export function stageToFlags(stage: LifecycleStage): {
   in_production: boolean;
 } {
   return {
-    is_completed: stage === 'completed' || stage === 'pr_created' || stage === 'in_production',
+    is_completed: stage === 'completed' || stage === 'in_production',
     under_completion: stage === 'under_completion',
     is_pr_created: stage === 'pr_created' || stage === 'in_production',
     in_production: stage === 'in_production',
@@ -120,9 +129,9 @@ export function defaultProgressForStage(stage: LifecycleStage): number {
       return 35;
     case 'under_completion':
       return 75;
-    case 'completed':
-      return 100;
     case 'pr_created':
+      return 90;
+    case 'completed':
       return 100;
     case 'in_production':
       return 100;
@@ -147,13 +156,14 @@ export function reconcileStatusFile(raw: unknown, fallbackTaskCode: string): {
 
   let stage: LifecycleStage = isValidStage(obj.stage) ? obj.stage : 'created';
 
-  // Precedence ensures explicit boolean flags align with canonical stage
+  // Precedence ensures explicit boolean flags align with canonical stage.
+  // Users can mark a task completed after PR creation, so is_completed beats is_pr_created.
   if (inProduction) {
     stage = 'in_production';
-  } else if (isPrCreated) {
-    stage = 'pr_created';
   } else if (isCompleted) {
     stage = 'completed';
+  } else if (isPrCreated) {
+    stage = 'pr_created';
   } else if (underCompletion) {
     stage = 'under_completion';
   }
@@ -178,7 +188,7 @@ export function reconcileStatusFile(raw: unknown, fallbackTaskCode: string): {
     stage,
     is_completed: flags.is_completed,
     under_completion: flags.under_completion,
-    is_pr_created: flags.is_pr_created,
+    is_pr_created: flags.is_pr_created || (stage === 'completed' && isPrCreated),
     in_production: flags.in_production,
     progressPercent,
     summary: typeof obj.summary === 'string' ? obj.summary.trim() : '',
@@ -190,7 +200,7 @@ export function reconcileStatusFile(raw: unknown, fallbackTaskCode: string): {
 
   return {
     status,
-    checked: flags.is_completed || stage === 'in_production',
+    checked: flags.is_completed,
   };
 }
 
@@ -202,7 +212,7 @@ export function buildStatusFromTask(task: Task, updatedBy = 'task-manager'): Wor
     stage: task.stage,
     is_completed: task.checked || flags.is_completed,
     under_completion: flags.under_completion,
-    is_pr_created: flags.is_pr_created,
+    is_pr_created: flags.is_pr_created || task.prUrls.length > 0,
     in_production: flags.in_production,
     progressPercent: task.progressPercent,
     summary: task.statusSummary,

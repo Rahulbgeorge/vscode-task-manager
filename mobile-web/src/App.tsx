@@ -129,6 +129,16 @@ const STAGE_BADGE: Record<LifecycleStage, string> = {
   blocked: 'bg-rose-500/20 text-rose-300',
 };
 
+const STAGE_LABEL: Record<LifecycleStage, string> = {
+  created: 'created',
+  in_progress: 'in progress',
+  under_completion: 'completed coding',
+  completed: 'completed',
+  pr_created: 'PR created',
+  in_production: 'in production',
+  blocked: 'blocked',
+};
+
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -172,7 +182,7 @@ export function App() {
     return tasks.filter((t) => {
       if (filter === 'reply') return t.waitingForReply || t.openQuestionCount > 0;
       if (filter === 'blocked') return t.stage === 'blocked';
-      if (filter === 'done') return t.checked || ['completed', 'pr_created', 'in_production'].includes(t.stage);
+      if (filter === 'done') return t.checked || ['completed', 'in_production'].includes(t.stage);
       return true;
     });
   }, [tasks, filter]);
@@ -321,7 +331,7 @@ export function App() {
                   )}
                 </div>
                 <span className={`text-[11px] px-2 py-0.5 rounded-full ${STAGE_BADGE[task.stage]}`}>
-                  {task.stage.replace(/_/g, ' ')}
+                  {STAGE_LABEL[task.stage]}
                 </span>
               </div>
               <div className="font-medium text-sm text-slate-100">{task.title}</div>
@@ -413,7 +423,7 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-sky-400">{task.code}</span>
             <span className={`text-[11px] px-2 py-0.5 rounded-full ${STAGE_BADGE[task.stage]}`}>
-              {task.stage.replace(/_/g, ' ')}
+              {STAGE_LABEL[task.stage]}
             </span>
           </div>
           <h2 className="text-sm font-semibold truncate">{task.title}</h2>

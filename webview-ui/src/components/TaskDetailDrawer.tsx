@@ -12,6 +12,7 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
+  GitPullRequest,
   Layers,
   Loader2,
   Play,
@@ -29,14 +30,16 @@ import type {
   UpdateTaskPayload,
   WorkdocFileKey,
 } from '../../../src/types';
-import { LIFECYCLE_STAGES, PRIORITY_LABELS, STAGE_LABELS } from '../../../src/utils/taskUtils';
+import { LIFECYCLE_STAGES, PIPELINE_STAGES, PRIORITY_LABELS, STAGE_LABELS } from '../../../src/utils/taskUtils';
 
 interface TaskDetailDrawerProps {
   task: Task;
   settings: ExtensionSettings;
   executing?: boolean;
+  raisingPr?: boolean;
   onUpdate: (payload: UpdateTaskPayload) => void;
   onExecute: (taskId: string, withCli: boolean) => void;
+  onRaisePr: (taskId: string) => void;
   onLaunch: (taskId: string, withCli: boolean) => void;
   onOpenWorkdocFile: (taskId: string, file: WorkdocFileKey) => void;
   onOpenWorkdocFolder: (taskId: string) => void;
@@ -46,14 +49,11 @@ interface TaskDetailDrawerProps {
   onClose: () => void;
 }
 
-const STEPPER_STAGES: LifecycleStage[] = [
-  'created',
-  'in_progress',
-  'under_completion',
-  'completed',
-  'pr_created',
-  'in_production',
-];
+const STEPPER_SHORT_LABELS: Partial<Record<LifecycleStage, string>> = {
+  under_completion: 'Coding Done',
+  pr_created: 'PR Created',
+  in_production: 'Production',
+};
 
 const WORKDOC_FILES: Array<{ key: WorkdocFileKey; label: string; desc: string }> = [
   { key: 'TASK.md', label: 'TASK.md', desc: 'Spec, repos & @context' },
@@ -67,8 +67,10 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   task,
   settings,
   executing = false,
+  raisingPr = false,
   onUpdate,
   onExecute,
+  onRaisePr,
   onLaunch,
   onOpenWorkdocFile,
   onOpenWorkdocFolder,
@@ -83,7 +85,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const [editingDesc, setEditingDesc] = useState(false);
   const [descDraft, setDescDraft] = useState(task.description);
 
-  const stageIdx = STEPPER_STAGES.indexOf(task.stage);
+  const stageIdx = PIPELINE_STAGES.indexOf(task.stage);
 
   const handleAddPrUrl = () => {
     const trimmed = newPrUrl.trim();
@@ -181,6 +183,75 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
             </div>
           )}
 
+          {/* Completed Coding / PR Created Actions */}
+          {!task.isDraft && task.stage === 'under_completion' && (
+            <div
+              className="rounded-lg border px-3.5 py-3 flex flex-col gap-2.5 text-xs"
+              style={{
+                background: 'rgba(167,139,250,0.08)',
+                borderColor: 'rgba(167,139,250,0.35)',
+              }}
+            >
+              <div className="flex items-start gap-2">
+                <GitPullRequest className="w-4 h-4 text-violet-300 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-medium text-violet-200">Completed Coding — Ready for Pull Request</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--fg-muted)' }}>
+                    Raise PR will pull latest changes from each repo&apos;s base branch, check for merge issues, push the branch, create the PR, and move status to <strong>PR Created</strong>. You can also mark this task completed directly.
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={raisingPr}
+                  onClick={() => onRaisePr(task.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-60"
+                >
+                  {raisingPr ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitPullRequest className="w-3.5 h-3.5" />}
+                  {raisingPr ? 'Raising PR…' : 'Raise Pull Request'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ id: task.id, stage: 'completed', checked: true })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  Mark as Completed
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!task.isDraft && task.stage === 'pr_created' && (
+            <div
+              className="rounded-lg border px-3.5 py-3 flex items-center justify-between gap-3 text-xs"
+              style={{
+                background: 'rgba(52,211,153,0.08)',
+                borderColor: 'rgba(52,211,153,0.35)',
+              }}
+            >
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-medium text-emerald-200">PR Created — Ready to Complete</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--fg-muted)' }}>
+                    Once reviewed or merged, mark this task as completed.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdate({ id: task.id, stage: 'completed', checked: true })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white shrink-0"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Mark as Completed
+              </button>
+            </div>
+          )}
+
           {/* Quick Actions */}
           {!task.isDraft && (
             <div className="flex flex-wrap gap-2">
@@ -256,7 +327,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
             </div>
 
             <div className="grid grid-cols-6 gap-1">
-              {STEPPER_STAGES.map((st, idx) => {
+              {PIPELINE_STAGES.map((st, idx) => {
                 const reached = stageIdx >= idx && task.stage !== 'blocked';
                 const current = task.stage === st;
                 return (
@@ -281,7 +352,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                       className="text-[10px] mt-1 truncate"
                       style={{ color: current ? 'var(--fg)' : 'var(--fg-muted)' }}
                     >
-                      {STAGE_LABELS[st].replace('Under ', '')}
+                      {STEPPER_SHORT_LABELS[st] ?? STAGE_LABELS[st]}
                     </div>
                   </button>
                 );
