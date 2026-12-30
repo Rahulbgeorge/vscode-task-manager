@@ -63,6 +63,12 @@ export class TaskManagerController implements vscode.Disposable {
           void this.firebaseSync.syncPlanOnly(task, planContent);
         }
       },
+      onTaskDocUpdate: (taskId, taskContent) => {
+        const task = this.store.getTaskById(taskId);
+        if (task && !task.archived) {
+          void this.firebaseSync.syncTaskDocOnly(task, taskContent);
+        }
+      },
     });
 
     this.firebaseSync = new FirebaseSyncService({
@@ -95,6 +101,16 @@ export class TaskManagerController implements vscode.Disposable {
           type: 'toast',
           level: 'info',
           message: `${task.code}: PLAN.md updated from phone (note logged in workdoc/inbox/notes.md).`,
+        });
+      },
+      onPlanExecutionDecision: (task, approved, feedback) => {
+        const label = approved ? 'Plan execution approved' : 'Plan feedback received';
+        const suffix = feedback ? `: ${feedback.slice(0, 80)}` : '';
+        vscode.window.showInformationMessage(`${task.code}: ${label}${suffix}`);
+        this.broadcast({
+          type: 'toast',
+          level: approved ? 'info' : 'warning',
+          message: `${task.code}: ${label} (saved to workdoc/inbox/plan_execution.json).`,
         });
       },
       onSyncError: (message) => {

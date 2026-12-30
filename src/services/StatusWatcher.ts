@@ -7,12 +7,14 @@ export interface StatusWatcherCallbacks {
   onStatusUpdate: (taskId: string, status: WorkspaceStatusFile, checked: boolean) => void;
   onSyncError: (taskId: string, errorMessage: string) => void;
   onPlanUpdate?: (taskId: string, planContent: string) => void;
+  onTaskDocUpdate?: (taskId: string, taskContent: string) => void;
 }
 
 export class StatusWatcher {
   private watchers = new Map<string, fs.FSWatcher>();
   private debounceTimers = new Map<string, NodeJS.Timeout>();
   private planDebounceTimers = new Map<string, NodeJS.Timeout>();
+  private taskDocDebounceTimers = new Map<string, NodeJS.Timeout>();
   private selfWriteIgnoreUntil = new Map<string, number>();
   private selfPlanWriteIgnoreUntil = new Map<string, number>();
 
@@ -46,6 +48,9 @@ export class StatusWatcher {
           }
           if (!name || name === 'PLAN.md') {
             this.schedulePlanRead(task.id, path.join(workdocDir, 'PLAN.md'));
+          }
+          if (!name || name === 'TASK.md') {
+            this.scheduleTaskDocRead(task.id, path.join(workdocDir, 'TASK.md'));
           }
         });
         watcher.on('error', () => {
@@ -139,6 +144,24 @@ export class StatusWatcher {
     this.planDebounceTimers.set(taskId, timer);
   }
 
+  private scheduleTaskDocRead(taskId: string, taskDocPath: string): void {
+    if (!this.callbacks.onTaskDocUpdate) return;
+    const existing = this.taskDocDebounceTimers.get(taskId);
+    if (existing) clearTimeout(existing);
+
+    const timer = setTimeout(() => {
+      this.taskDocDebounceTimers.delete(taskId);
+      if (!fs.existsSync(taskDocPath)) return;
+      try {
+        const content = fs.readFileSync(taskDocPath, 'utf8');
+        this.callbacks.onTaskDocUpdate?.(taskId, content);
+      } catch {
+        // ignore transient read errors
+      }
+    }, 400);
+    this.taskDocDebounceTimers.set(taskId, timer);
+  }
+
   private disposeWatch(taskId: string): void {
     const watcher = this.watchers.get(taskId);
     if (watcher) {
@@ -154,6 +177,11 @@ export class StatusWatcher {
     if (planTimer) {
       clearTimeout(planTimer);
       this.planDebounceTimers.delete(taskId);
+    }
+    const taskDocTimer = this.taskDocDebounceTimers.get(taskId);
+    if (taskDocTimer) {
+      clearTimeout(taskDocTimer);
+      this.taskDocDebounceTimers.delete(taskId);
     }
   }
 

@@ -131,10 +131,28 @@ export interface QuestionOption {
   description?: string;
 }
 
+export interface ReplyAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl?: string;
+  sizeBytes?: number;
+  localPath?: string;
+}
+
+export interface PlanExecutionState {
+  status: 'approved' | 'changes_requested';
+  feedback?: string;
+  updatedAt: string;
+  source: 'phone' | 'local';
+}
+
 export interface QuestionResponse {
   selectedOptionIds?: string[];
   approved?: boolean;
   text?: string;
+  attachments?: ReplyAttachment[];
+  attachmentPaths?: string[];
   answeredByDeviceId: string;
   source: 'phone' | 'local';
   answeredAt: string;
@@ -171,8 +189,11 @@ export interface SyncedTask {
   waitingForReply: boolean;
   openQuestionCount: number;
   lastAgentMessage?: string;
+  taskContent?: string;
+  taskUpdatedAt?: string;
   planContent?: string;
   planUpdatedAt?: string;
+  planExecution?: PlanExecutionState;
   archived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -193,11 +214,13 @@ export interface TaskEvent {
 export interface TaskCommand {
   id: string;
   taskCode: string;
-  kind: 'user_note' | 'update_plan' | 'cancel_question' | 'request_status_refresh' | 'update_stage';
+  kind: 'user_note' | 'update_plan' | 'plan_execution' | 'cancel_question' | 'request_status_refresh' | 'update_stage';
   payload: {
     text?: string;
     questionId?: string;
     stage?: LifecycleStage;
+    approved?: boolean;
+    attachments?: ReplyAttachment[];
   };
   status: 'queued' | 'processed' | 'failed';
   createdAt: string;

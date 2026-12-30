@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bell,
+  BookOpen,
   CheckCircle2,
   Edit3,
   ExternalLink,
@@ -20,9 +21,18 @@ import {
   FileText,
   LogOut,
   MessageSquare,
+  Play,
   Save,
   Send,
 } from 'lucide-react';
+import {
+  AttachmentStrip,
+  ImageDropButton,
+  ImageLightbox,
+  extractImageAttachments,
+  type ReplyAttachment,
+} from './ImageAttachmentInput';
+import { MarkdownPreview } from './MarkdownPreview';
 import {
   auth,
   db,
@@ -41,6 +51,13 @@ type LifecycleStage =
   | 'in_production'
   | 'blocked';
 
+interface PlanExecutionState {
+  status: 'approved' | 'changes_requested';
+  feedback?: string;
+  updatedAt: string;
+  source: 'phone' | 'local';
+}
+
 interface SyncedTask {
   code: string;
   title: string;
@@ -57,8 +74,11 @@ interface SyncedTask {
   waitingForReply: boolean;
   openQuestionCount: number;
   lastAgentMessage?: string;
+  taskContent?: string;
+  taskUpdatedAt?: string;
   planContent?: string;
   planUpdatedAt?: string;
+  planExecution?: PlanExecutionState;
   archived: boolean;
   updatedAt: string;
 }
@@ -82,6 +102,8 @@ interface AgentQuestion {
     selectedOptionIds?: string[];
     approved?: boolean;
     text?: string;
+    attachments?: ReplyAttachment[];
+    attachmentPaths?: string[];
     source: 'phone' | 'local';
     answeredAt: string;
   };
@@ -321,10 +343,14 @@ export function App() {
 }
 
 function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void }) {
-  const [tab, setTab] = useState<'chat' | 'plan'>('chat');
+  const [tab, setTab] = useState<'chat' | 'task' | 'plan'>('chat');
   const [questions, setQuestions] = useState<AgentQuestion[]>([]);
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [note, setNote] = useState('');
+  const [noteAttachments, setNoteAttachments] = useState<ReplyAttachment[]>([]);
+  const [noteDragOver, setNoteDragOver] = useState(false);
+  const [noteError, setNoteError] = useState('');
+  const [previewImg, setPreviewImg] = useState<ReplyAttachment | null>(null);
 
   useEffect(() => {
     if (!db) return;
@@ -342,22 +368,43 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
     };
   }, [task.code]);
 
+  const pendingApprovalQuestion = useMemo(
+    () => questions.find((q) => q.status === 'pending' && q.type === 'approval') ?? null,
+    [questions]
+  );
+
   async function sendNote() {
-    if (!db || !note.trim()) return;
+    if (!db || (!note.trim() && noteAttachments.length === 0)) return;
     const id = `cmd_${Date.now()}`;
     await setDoc(doc(db, 'tasks', task.code, 'commands', id), {
       id,
       taskCode: task.code,
       kind: 'user_note',
-      payload: { text: note.trim() },
+      payload: {
+        ...(note.trim() ? { text: note.trim() } : {}),
+        ...(noteAttachments.length > 0 ? { attachments: noteAttachments } : {}),
+      },
       status: 'queued',
       createdAt: new Date().toISOString(),
     });
     setNote('');
+    setNoteAttachments([]);
+    setNoteError('');
+  }
+
+  async function handleNoteFiles(files: FileList | File[]) {
+    setNoteError('');
+    const res = await extractImageAttachments(files, noteAttachments.length);
+    if (res.added.length > 0) {
+      setNoteAttachments((prev) => [...prev, ...res.added]);
+    }
+    if (res.error) setNoteError(res.error);
   }
 
   return (
     <div className="min-h-screen flex flex-col">
+      <ImageLightbox attachment={previewImg} onClose={() => setPreviewImg(null)} />
+
       <header className="sticky top-0 z-10 backdrop-blur bg-slate-950/90 border-b border-slate-800 px-4 py-3 flex items-center gap-3">
         <button onClick={onBack} className="p-1.5 rounded-lg bg-slate-900 border border-slate-800">
           <ArrowLeft className="w-4 h-4" />
@@ -373,29 +420,46 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
         </div>
       </header>
 
-      <div className="px-4 py-2 border-b border-slate-800 flex gap-2 bg-slate-950/70">
+      <div className="px-4 py-2 border-b border-slate-800 flex gap-2 overflow-x-auto bg-slate-950/70">
         <button
           onClick={() => setTab('chat')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
             tab === 'chat' ? 'bg-sky-500 text-slate-950' : 'bg-slate-900 text-slate-300 border border-slate-800'
           }`}
         >
           <MessageSquare className="w-3.5 h-3.5" /> Replies & Feed
         </button>
         <button
+          onClick={() => setTab('task')}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
+            tab === 'task' ? 'bg-sky-500 text-slate-950' : 'bg-slate-900 text-slate-300 border border-slate-800'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5" /> TASK.md
+        </button>
+        <button
           onClick={() => setTab('plan')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
             tab === 'plan' ? 'bg-sky-500 text-slate-950' : 'bg-slate-900 text-slate-300 border border-slate-800'
           }`}
         >
           <FileText className="w-3.5 h-3.5" /> PLAN.md
+          {pendingApprovalQuestion && (
+            <span className="ml-0.5 w-2 h-2 rounded-full bg-amber-400" />
+          )}
         </button>
       </div>
 
-      {tab === 'plan' ? (
-        <PlanPreviewEditor task={task} />
+      {tab === 'task' ? (
+        <TaskDocPreview task={task} />
+      ) : tab === 'plan' ? (
+        <PlanPreviewEditor
+          task={task}
+          pendingApprovalQuestion={pendingApprovalQuestion}
+          onPreviewImage={setPreviewImg}
+        />
       ) : (
-      <main className="flex-1 p-4 space-y-4 pb-24">
+      <main className="flex-1 p-4 space-y-4 pb-32">
         {task.blockers.length > 0 && (
           <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 space-y-1">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-300">
@@ -407,13 +471,39 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
           </div>
         )}
 
+        {task.planContent && (
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+                <Play className="w-3.5 h-3.5" />
+                {pendingApprovalQuestion
+                  ? 'Plan awaiting your confirmation'
+                  : task.planExecution?.status === 'approved'
+                  ? 'Plan approved for execution'
+                  : task.planExecution?.status === 'changes_requested'
+                  ? 'Plan changes requested'
+                  : 'Implementation plan ready'}
+              </div>
+              <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                Review PLAN.md, give feedback, or confirm execution directly.
+              </p>
+            </div>
+            <button
+              onClick={() => setTab('plan')}
+              className="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0"
+            >
+              Open Plan
+            </button>
+          </div>
+        )}
+
         {questions.length > 0 && (
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               AI Follow-up Questions
             </h3>
             {questions.map((q) => (
-              <QuestionCard key={q.id} question={q} />
+              <QuestionCard key={q.id} question={q} onPreviewImage={setPreviewImg} />
             ))}
           </section>
         )}
@@ -449,7 +539,11 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
               {events.map((e) => (
                 <div key={e.id} className="rounded-xl border border-slate-800/80 bg-slate-900/40 p-3">
                   <div className="text-xs font-medium text-slate-200">{e.title}</div>
-                  {e.body && <p className="text-xs text-slate-400 mt-0.5">{e.body}</p>}
+                  {e.body && (
+                    <div className="mt-1">
+                      <MarkdownPreview content={e.body} />
+                    </div>
+                  )}
                   <div className="text-[10px] text-slate-500 mt-1">
                     {new Date(e.createdAt).toLocaleString()}
                   </div>
@@ -462,31 +556,117 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
       )}
 
       {tab === 'chat' && (
-      <footer className="fixed bottom-0 inset-x-0 bg-slate-950/95 border-t border-slate-800 p-3 flex gap-2">
-        <input
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Send a note to this AI task…"
-          className="flex-1 rounded-xl bg-slate-900 border border-slate-800 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
-        />
-        <button
-          onClick={() => void sendNote()}
-          disabled={!note.trim()}
-          className="px-4 py-2.5 rounded-xl bg-sky-500 disabled:opacity-40 text-slate-950 font-semibold"
-        >
-          <Send className="w-4 h-4" />
-        </button>
+      <footer
+        onDragOver={(e) => {
+          e.preventDefault();
+          setNoteDragOver(true);
+        }}
+        onDragLeave={() => setNoteDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setNoteDragOver(false);
+          if (e.dataTransfer.files?.length) {
+            void handleNoteFiles(e.dataTransfer.files);
+          }
+        }}
+        className={`fixed bottom-0 inset-x-0 border-t p-3 space-y-2 transition ${
+          noteDragOver
+            ? 'bg-sky-950/95 border-sky-400'
+            : 'bg-slate-950/95 border-slate-800'
+        }`}
+      >
+        {noteAttachments.length > 0 && (
+          <AttachmentStrip
+            attachments={noteAttachments}
+            onRemove={(id) => setNoteAttachments((prev) => prev.filter((a) => a.id !== id))}
+            onPreview={setPreviewImg}
+          />
+        )}
+        {noteError && <p className="text-[11px] text-rose-300">{noteError}</p>}
+        <div className="flex gap-2 items-center">
+          <ImageDropButton
+            attachments={noteAttachments}
+            onChange={setNoteAttachments}
+            compact
+          />
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onPaste={(e) => {
+              const items = Array.from(e.clipboardData.files || []).filter((f) => f.type.startsWith('image/'));
+              if (items.length > 0) {
+                e.preventDefault();
+                void handleNoteFiles(items);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void sendNote();
+              }
+            }}
+            placeholder={noteDragOver ? 'Drop screenshot(s) here…' : 'Send a note or drop screenshot…'}
+            className="flex-1 rounded-xl bg-slate-900 border border-slate-800 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
+          />
+          <button
+            onClick={() => void sendNote()}
+            disabled={!note.trim() && noteAttachments.length === 0}
+            className="px-4 py-2.5 rounded-xl bg-sky-500 disabled:opacity-40 text-slate-950 font-semibold"
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        </div>
       </footer>
       )}
     </div>
   );
 }
 
-function PlanPreviewEditor({ task }: { task: SyncedTask }) {
+function TaskDocPreview({ task }: { task: SyncedTask }) {
+  return (
+    <main className="flex-1 p-4 space-y-3 pb-10">
+      <div className="text-xs text-slate-400">
+        {task.taskUpdatedAt
+          ? `Updated ${new Date(task.taskUpdatedAt).toLocaleString()}`
+          : 'Synced from workdoc/TASK.md'}
+      </div>
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+        {task.taskContent ? (
+          <MarkdownPreview content={task.taskContent} />
+        ) : (
+          <div className="space-y-2">
+            <p className="text-xs text-slate-400">
+              Full <code className="md-inline-code">TASK.md</code> has not synced yet. Showing summary:
+            </p>
+            <MarkdownPreview content={task.descriptionSummary || task.title} />
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function PlanPreviewEditor({
+  task,
+  pendingApprovalQuestion,
+  onPreviewImage,
+}: {
+  task: SyncedTask;
+  pendingApprovalQuestion: AgentQuestion | null;
+  onPreviewImage: (att: ReplyAttachment) => void;
+}) {
   const [mode, setMode] = useState<'preview' | 'edit'>('preview');
   const [draft, setDraft] = useState(task.planContent || '');
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
+
+  // Execute Plan / feedback state
+  const [feedback, setFeedback] = useState('');
+  const [execAttachments, setExecAttachments] = useState<ReplyAttachment[]>([]);
+  const [execDragOver, setExecDragOver] = useState(false);
+  const [execBusy, setExecBusy] = useState(false);
+  const [execMsg, setExecMsg] = useState('');
+  const [execError, setExecError] = useState('');
 
   useEffect(() => {
     if (mode === 'preview') {
@@ -520,6 +700,83 @@ function PlanPreviewEditor({ task }: { task: SyncedTask }) {
     }
   }
 
+  async function submitPlanExecution(approved: boolean) {
+    if (!db) return;
+    if (!approved && !feedback.trim() && execAttachments.length === 0) {
+      setExecError('Add feedback or a screenshot when requesting changes.');
+      return;
+    }
+    setExecBusy(true);
+    setExecMsg('');
+    setExecError('');
+    try {
+      const now = new Date().toISOString();
+      const trimmedFeedback = feedback.trim();
+
+      // 1. Always dispatch a plan_execution command so the Mac extension host writes
+      //    workdoc/inbox/plan_execution.json, saves images, and notifies the user immediately.
+      const cmdId = `cmd_exec_${Date.now()}`;
+      await setDoc(doc(db, 'tasks', task.code, 'commands', cmdId), {
+        id: cmdId,
+        taskCode: task.code,
+        kind: 'plan_execution',
+        payload: {
+          approved,
+          ...(trimmedFeedback ? { text: trimmedFeedback } : {}),
+          ...(execAttachments.length > 0 ? { attachments: execAttachments } : {}),
+        },
+        status: 'queued',
+        createdAt: now,
+      });
+
+      // 2. If there is a pending approval question from ask_user, answer it directly so
+      //    the listening agent process wakes up immediately!
+      if (pendingApprovalQuestion) {
+        await updateDoc(doc(db, 'tasks', task.code, 'questions', pendingApprovalQuestion.id), {
+          status: 'answered',
+          response: {
+            approved,
+            text: trimmedFeedback || (approved ? 'Approved — execute plan' : 'Changes requested'),
+            ...(execAttachments.length > 0 ? { attachments: execAttachments } : {}),
+            answeredByDeviceId: getOrCreateDeviceId(),
+            source: 'phone',
+            answeredAt: now,
+          },
+          updatedAt: now,
+        });
+      }
+
+      // 3. Mirror state onto task doc for instant UI feedback
+      await updateDoc(doc(db, 'tasks', task.code), {
+        planExecution: {
+          status: approved ? 'approved' : 'changes_requested',
+          ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
+          updatedAt: now,
+          source: 'phone',
+        },
+      });
+
+      setFeedback('');
+      setExecAttachments([]);
+      setExecMsg(
+        approved
+          ? 'Plan execution confirmed! Your device has been notified.'
+          : 'Feedback sent! Your device has been notified to update the plan.'
+      );
+    } finally {
+      setExecBusy(false);
+    }
+  }
+
+  async function handleExecFiles(files: FileList | File[]) {
+    setExecError('');
+    const res = await extractImageAttachments(files, execAttachments.length);
+    if (res.added.length > 0) {
+      setExecAttachments((prev) => [...prev, ...res.added]);
+    }
+    if (res.error) setExecError(res.error);
+  }
+
   return (
     <main className="flex-1 p-4 space-y-3 pb-10">
       <div className="flex items-center justify-between gap-2">
@@ -546,6 +803,103 @@ function PlanPreviewEditor({ task }: { task: SyncedTask }) {
           )}
         </div>
       </div>
+
+      {/* Execute Plan Confirmation & Feedback Panel */}
+      <section
+        onDragOver={(e) => {
+          e.preventDefault();
+          setExecDragOver(true);
+        }}
+        onDragLeave={() => setExecDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setExecDragOver(false);
+          if (e.dataTransfer.files?.length) {
+            void handleExecFiles(e.dataTransfer.files);
+          }
+        }}
+        className={`rounded-2xl border p-3.5 space-y-2.5 transition ${
+          execDragOver
+            ? 'border-sky-400 bg-sky-500/10'
+            : pendingApprovalQuestion
+            ? 'border-amber-500/50 bg-amber-500/5'
+            : 'border-slate-800 bg-slate-900/70'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+            <Play className="w-3.5 h-3.5 text-emerald-400" />
+            Execute Plan & Feedback
+          </div>
+          {task.planExecution && (
+            <span
+              className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                task.planExecution.status === 'approved'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              {task.planExecution.status === 'approved' ? 'Approved' : 'Changes requested'}
+            </span>
+          )}
+        </div>
+
+        {pendingApprovalQuestion && (
+          <div className="rounded-lg border border-amber-500/30 bg-slate-950/50 p-2.5">
+            <div className="text-[11px] font-medium text-amber-300 mb-1">Agent waiting for approval:</div>
+            <MarkdownPreview content={pendingApprovalQuestion.prompt} />
+          </div>
+        )}
+
+        <textarea
+          rows={2}
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+          onPaste={(e) => {
+            const items = Array.from(e.clipboardData.files || []).filter((f) => f.type.startsWith('image/'));
+            if (items.length > 0) {
+              e.preventDefault();
+              void handleExecFiles(items);
+            }
+          }}
+          placeholder="Optional feedback, constraints, or instructions before executing…"
+          className="w-full rounded-xl bg-slate-950 border border-slate-800 p-2.5 text-xs outline-none focus:border-sky-500"
+        />
+
+        {execAttachments.length > 0 && (
+          <AttachmentStrip
+            attachments={execAttachments}
+            onRemove={(id) => setExecAttachments((prev) => prev.filter((a) => a.id !== id))}
+            onPreview={onPreviewImage}
+          />
+        )}
+
+        <ImageDropButton
+          attachments={execAttachments}
+          onChange={setExecAttachments}
+          label="Attach reference screenshot"
+        />
+
+        {execError && <p className="text-[11px] text-rose-300">{execError}</p>}
+        {execMsg && <p className="text-[11px] text-emerald-300">{execMsg}</p>}
+
+        <div className="flex gap-2">
+          <button
+            disabled={execBusy}
+            onClick={() => void submitPlanExecution(true)}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-semibold text-xs transition"
+          >
+            <Play className="w-3.5 h-3.5" /> Execute Plan
+          </button>
+          <button
+            disabled={execBusy}
+            onClick={() => void submitPlanExecution(false)}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 disabled:opacity-40 text-slate-100 font-semibold text-xs transition"
+          >
+            Request Changes
+          </button>
+        </div>
+      </section>
 
       {savedMsg && (
         <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
@@ -574,59 +928,28 @@ function PlanPreviewEditor({ task }: { task: SyncedTask }) {
   );
 }
 
-function MarkdownPreview({ content }: { content: string }) {
-  const lines = content.split('\n');
-  const blocks: React.ReactNode[] = [];
-  let inCode = false;
-  let codeLines: string[] = [];
-
-  lines.forEach((line, idx) => {
-    if (line.trim().startsWith('```')) {
-      if (inCode) {
-        blocks.push(
-          <pre key={`code-${idx}`} className="my-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800 overflow-x-auto text-[11px] font-mono text-sky-200">
-            <code>{codeLines.join('\n')}</code>
-          </pre>
-        );
-        codeLines = [];
-      }
-      inCode = !inCode;
-      return;
-    }
-    if (inCode) {
-      codeLines.push(line);
-      return;
-    }
-    if (line.startsWith('### ')) {
-      blocks.push(<h3 key={idx} className="text-sm font-semibold text-slate-100 mt-3 mb-1">{line.slice(4)}</h3>);
-    } else if (line.startsWith('## ')) {
-      blocks.push(<h2 key={idx} className="text-base font-bold text-sky-300 mt-4 mb-1.5">{line.slice(3)}</h2>);
-    } else if (line.startsWith('# ')) {
-      blocks.push(<h1 key={idx} className="text-lg font-bold text-slate-50 mb-2">{line.slice(2)}</h1>);
-    } else if (/^- \[[ xX]\] /.test(line.trim())) {
-      const checked = /^- \[[xX]\] /.test(line.trim());
-      blocks.push(
-        <div key={idx} className="flex items-start gap-2 text-xs text-slate-200 my-1">
-          <input type="checkbox" readOnly checked={checked} className="mt-0.5 accent-sky-500" />
-          <span className={checked ? 'line-through text-slate-400' : ''}>{line.trim().slice(6)}</span>
-        </div>
-      );
-    } else if (line.trim().startsWith('- ')) {
-      blocks.push(<li key={idx} className="ml-4 list-disc text-xs text-slate-300 my-0.5">{line.trim().slice(2)}</li>);
-    } else if (!line.trim()) {
-      blocks.push(<div key={idx} className="h-2" />);
-    } else {
-      blocks.push(<p key={idx} className="text-xs text-slate-300 leading-relaxed">{line}</p>);
-    }
-  });
-
-  return <div className="space-y-0.5">{blocks}</div>;
-}
-
-function QuestionCard({ question }: { question: AgentQuestion }) {
+function QuestionCard({
+  question,
+  onPreviewImage,
+}: {
+  question: AgentQuestion;
+  onPreviewImage: (att: ReplyAttachment) => void;
+}) {
   const [text, setText] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [attachments, setAttachments] = useState<ReplyAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [attachError, setAttachError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  async function handleFiles(files: FileList | File[]) {
+    setAttachError('');
+    const res = await extractImageAttachments(files, attachments.length);
+    if (res.added.length > 0) {
+      setAttachments((prev) => [...prev, ...res.added]);
+    }
+    if (res.error) setAttachError(res.error);
+  }
 
   async function submitReply(payload: {
     replyText?: string;
@@ -643,12 +966,16 @@ function QuestionCard({ question }: { question: AgentQuestion }) {
           ...(payload.replyText?.trim() ? { text: payload.replyText.trim() } : {}),
           ...(payload.selectedOptionIds?.length ? { selectedOptionIds: payload.selectedOptionIds } : {}),
           ...(typeof payload.approved === 'boolean' ? { approved: payload.approved } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
           answeredByDeviceId: getOrCreateDeviceId(),
           source: 'phone',
           answeredAt: now,
         },
         updatedAt: now,
       });
+      setText('');
+      setAttachments([]);
+      setAttachError('');
     } finally {
       setSubmitting(false);
     }
@@ -658,24 +985,56 @@ function QuestionCard({ question }: { question: AgentQuestion }) {
 
   return (
     <div
-      className={`rounded-2xl border p-4 space-y-3 ${
-        isPending ? 'border-amber-500/50 bg-amber-500/5' : 'border-slate-800 bg-slate-900/50'
+      onDragOver={(e) => {
+        if (!isPending) return;
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        if (!isPending) return;
+        e.preventDefault();
+        setDragOver(false);
+        if (e.dataTransfer.files?.length) {
+          void handleFiles(e.dataTransfer.files);
+        }
+      }}
+      className={`rounded-2xl border p-4 space-y-3 transition ${
+        dragOver
+          ? 'border-sky-400 bg-sky-500/10'
+          : isPending
+          ? 'border-amber-500/50 bg-amber-500/5'
+          : 'border-slate-800 bg-slate-900/50'
       }`}
     >
-      <div className="space-y-1">
-        <p className="text-sm font-medium text-slate-100">{question.prompt}</p>
+      <div className="space-y-1.5">
+        <div className="text-sm font-medium text-slate-100">
+          <MarkdownPreview content={question.prompt} />
+        </div>
         {question.contextSummary && (
-          <p className="text-xs text-slate-400 whitespace-pre-wrap">{question.contextSummary}</p>
+          <div className="pt-1 border-t border-slate-800/70">
+            <MarkdownPreview content={question.contextSummary} />
+          </div>
         )}
       </div>
 
       {!isPending ? (
-        <div className="flex items-center gap-1.5 text-xs text-emerald-400">
-          <CheckCircle2 className="w-4 h-4" />
-          Answered ({question.response?.source ?? question.status}):{' '}
-          {question.response?.text ||
-            question.response?.selectedOptionIds?.join(', ') ||
-            (question.response?.approved === true ? 'Approved' : question.response?.approved === false ? 'Rejected' : 'Done')}
+        <div className="space-y-2">
+          <div className="flex items-start gap-1.5 text-xs text-emerald-400">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Answered ({question.response?.source ?? question.status}):{' '}
+              {question.response?.text ||
+                question.response?.selectedOptionIds?.join(', ') ||
+                (question.response?.approved === true ? 'Approved' : question.response?.approved === false ? 'Rejected' : 'Done')}
+            </span>
+          </div>
+          {question.response?.attachments && question.response.attachments.length > 0 && (
+            <AttachmentStrip
+              attachments={question.response.attachments}
+              onPreview={onPreviewImage}
+            />
+          )}
         </div>
       ) : (
         <div className="space-y-2.5">
@@ -733,12 +1092,44 @@ function QuestionCard({ question }: { question: AgentQuestion }) {
             rows={2}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={question.type === 'text' ? 'Type your reply…' : 'Optional comment…'}
+            onPaste={(e) => {
+              const items = Array.from(e.clipboardData.files || []).filter((f) => f.type.startsWith('image/'));
+              if (items.length > 0) {
+                e.preventDefault();
+                void handleFiles(items);
+              }
+            }}
+            placeholder={
+              dragOver
+                ? 'Drop screenshot(s) here…'
+                : question.type === 'text'
+                ? 'Type your reply or paste/drop screenshots…'
+                : 'Optional comment or screenshot…'
+            }
             className="w-full rounded-xl bg-slate-950 border border-slate-800 p-2.5 text-sm outline-none focus:border-sky-500"
           />
 
+          {attachments.length > 0 && (
+            <AttachmentStrip
+              attachments={attachments}
+              onRemove={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+              onPreview={onPreviewImage}
+            />
+          )}
+
+          <ImageDropButton
+            attachments={attachments}
+            onChange={setAttachments}
+            label="Add reference screenshot"
+          />
+
+          {attachError && <p className="text-[11px] text-rose-300">{attachError}</p>}
+
           <button
-            disabled={submitting || (question.type === 'text' && !text.trim() && selected.length === 0)}
+            disabled={
+              submitting ||
+              (question.type === 'text' && !text.trim() && selected.length === 0 && attachments.length === 0)
+            }
             onClick={() =>
               void submitReply({
                 replyText: text,

@@ -5,9 +5,14 @@ import type {
   FirebaseSettings,
   LifecycleStage,
   QuestionResponse,
+  ReplyAttachment,
   Task,
   TaskEvent,
 } from '../types';
+import {
+  materializeResponseAttachments,
+  saveAttachmentsToInbox,
+} from '../utils/attachmentUtils';
 import {
   buildLocalReply,
   generateId,
@@ -23,6 +28,7 @@ export interface FirebaseSyncCallbacks {
   onPhoneReplyReceived: (task: Task, question: AgentQuestion) => void;
   onPhoneNoteReceived: (task: Task, noteText: string) => void;
   onPhonePlanUpdated?: (task: Task) => void;
+  onPlanExecutionDecision?: (task: Task, approved: boolean, feedback?: string, attachmentPaths?: string[]) => void;
   onBeforePlanWrite?: (taskId: string) => void;
   onSyncError?: (message: string) => void;
 }
@@ -102,10 +108,13 @@ export class FirebaseSyncService {
       // Continue syncing task metadata even if questions subcollection fails
     }
 
-    const { planContent, planUpdatedAt } = this.readPlanFile(task.workspacePath);
+    const { content: taskContent, updatedAt: taskUpdatedAt } = this.readWorkdocFile(task.workspacePath, 'TASK.md');
+    const { content: planContent, updatedAt: planUpdatedAt } = this.readWorkdocFile(task.workspacePath, 'PLAN.md');
     const synced = sanitizeTaskForSync(task, {
       waitingForReply: openQuestionCount > 0,
       openQuestionCount,
+      taskContent,
+      taskUpdatedAt,
       planContent,
       planUpdatedAt,
     });
@@ -269,13 +278,26 @@ export class FirebaseSyncService {
     );
   }
 
-  private readPlanFile(workspacePath: string): { planContent?: string; planUpdatedAt?: string } {
-    const planPath = path.join(workspacePath, 'workdoc', 'PLAN.md');
-    if (!fs.existsSync(planPath)) return {};
+  public async syncTaskDocOnly(task: Task, taskContent: string): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    await this.client.setDoc(
+      `tasks/${task.code}`,
+      {
+        taskContent: truncateSafe(taskContent, 50_000),
+        taskUpdatedAt: new Date().toISOString(),
+        lastSyncedAt: new Date().toISOString(),
+      },
+      true
+    );
+  }
+
+  private readWorkdocFile(workspacePath: string, fileName: string): { content?: string; updatedAt?: string } {
+    const filePath = path.join(workspacePath, 'workdoc', fileName);
+    if (!fs.existsSync(filePath)) return {};
     try {
-      const stat = fs.statSync(planPath);
-      const planContent = fs.readFileSync(planPath, 'utf8');
-      return { planContent, planUpdatedAt: stat.mtime.toISOString() };
+      const stat = fs.statSync(filePath);
+      const content = fs.readFileSync(filePath, 'utf8');
+      return { content, updatedAt: stat.mtime.toISOString() };
     } catch {
       return {};
     }
@@ -296,18 +318,70 @@ export class FirebaseSyncService {
     for (const cmd of commands) {
       if (cmd.status !== 'queued') continue;
       try {
-        if (cmd.kind === 'user_note' && cmd.payload?.text) {
-          this.appendNoteFile(task.workspacePath, task.code, cmd.payload.text);
+        if (cmd.kind === 'user_note' && (cmd.payload?.text || (cmd.payload?.attachments && cmd.payload.attachments.length > 0))) {
+          const savedAttachments = saveAttachmentsToInbox(task.workspacePath, cmd.payload.attachments);
+          const attachmentPaths = savedAttachments.map((a) => a.localPath).filter((p): p is string => Boolean(p));
+          const noteText = cmd.payload.text?.trim() || 'Attached reference screenshot(s).';
+          this.appendNoteFile(task.workspacePath, task.code, noteText, savedAttachments);
           await this.client.addEvent({
             id: generateId('evt'),
             taskCode: task.code,
             kind: 'user_note',
             title: 'Note from phone',
-            body: truncateSafe(cmd.payload.text, 500),
+            body: truncateSafe(
+              attachmentPaths.length > 0 ? `${noteText}\n\n(${attachmentPaths.length} image attachment${attachmentPaths.length === 1 ? '' : 's'})` : noteText,
+              500
+            ),
             actor: 'user',
             createdAt: new Date().toISOString(),
           });
-          this.callbacks.onPhoneNoteReceived(task, cmd.payload.text);
+          this.callbacks.onPhoneNoteReceived(task, noteText);
+        } else if (cmd.kind === 'plan_execution') {
+          const approved = Boolean(cmd.payload?.approved);
+          const feedback = cmd.payload?.text?.trim() || undefined;
+          const savedAttachments = saveAttachmentsToInbox(task.workspacePath, cmd.payload?.attachments);
+          const attachmentPaths = savedAttachments.map((a) => a.localPath).filter((p): p is string => Boolean(p));
+          const now = new Date().toISOString();
+
+          this.writePlanExecutionFile(task.workspacePath, {
+            taskCode: task.code,
+            status: approved ? 'approved' : 'changes_requested',
+            approved,
+            ...(feedback ? { feedback } : {}),
+            ...(attachmentPaths.length > 0 ? { attachmentPaths } : {}),
+            source: 'phone',
+            updatedAt: now,
+          });
+
+          const noteHeader = approved ? 'PLAN EXECUTION APPROVED from Web UI' : 'PLAN FEEDBACK / CHANGES REQUESTED from Web UI';
+          const noteBody = feedback ? `${noteHeader}\n${feedback}` : noteHeader;
+          this.appendNoteFile(task.workspacePath, task.code, noteBody, savedAttachments);
+
+          await this.client.setDoc(
+            `tasks/${task.code}`,
+            {
+              planExecution: {
+                status: approved ? 'approved' : 'changes_requested',
+                ...(feedback ? { feedback: truncateSafe(feedback, 1000) } : {}),
+                updatedAt: now,
+                source: 'phone',
+              },
+            },
+            true
+          );
+
+          await this.client.addEvent({
+            id: generateId('evt'),
+            taskCode: task.code,
+            kind: 'milestone',
+            title: approved ? 'Plan execution approved from Web UI' : 'Plan feedback from Web UI',
+            ...(feedback ? { body: truncateSafe(feedback, 500) } : {}),
+            actor: 'user',
+            meta: { approved, attachmentCount: attachmentPaths.length },
+            createdAt: now,
+          });
+
+          this.callbacks.onPlanExecutionDecision?.(task, approved, feedback, attachmentPaths);
         } else if (cmd.kind === 'update_plan' && typeof cmd.payload?.text === 'string') {
           this.callbacks.onBeforePlanWrite?.(task.id);
           this.writePlanFileAtomic(task.workspacePath, cmd.payload.text);
@@ -357,14 +431,35 @@ export class FirebaseSyncService {
       }
 
       this.seenReplyIds.add(q.id);
+      const materialized = materializeResponseAttachments(task.workspacePath, q.response) ?? q.response;
       this.writeLocalReplyFile(task.workspacePath, {
         questionId: q.id,
         taskCode: task.code,
         status: 'answered',
-        response: q.response,
+        response: materialized,
       });
-      this.callbacks.onPhoneReplyReceived(task, q);
+      this.callbacks.onPhoneReplyReceived(task, { ...q, response: materialized });
     }
+  }
+
+  private writePlanExecutionFile(
+    workspacePath: string,
+    payload: {
+      taskCode: string;
+      status: 'approved' | 'changes_requested';
+      approved: boolean;
+      feedback?: string;
+      attachmentPaths?: string[];
+      source: 'phone' | 'local';
+      updatedAt: string;
+    }
+  ): void {
+    const inboxDir = path.join(workspacePath, 'workdoc', 'inbox');
+    fs.mkdirSync(inboxDir, { recursive: true });
+    const target = path.join(inboxDir, 'plan_execution.json');
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, target);
   }
 
   private writeLocalReplyFile(
@@ -384,12 +479,21 @@ export class FirebaseSyncService {
     fs.renameSync(tmp, target);
   }
 
-  private appendNoteFile(workspacePath: string, taskCode: string, text: string): void {
+  private appendNoteFile(
+    workspacePath: string,
+    taskCode: string,
+    text: string,
+    attachments?: ReplyAttachment[]
+  ): void {
     const inboxDir = path.join(workspacePath, 'workdoc', 'inbox');
     fs.mkdirSync(inboxDir, { recursive: true });
     const notesPath = path.join(inboxDir, 'notes.md');
     const stamp = new Date().toISOString();
-    const entry = `\n## ${stamp} (from phone — ${taskCode})\n${text.trim()}\n`;
+    const attachLines = (attachments ?? [])
+      .filter((a) => a.localPath)
+      .map((a) => `- Attachment: \`${a.localPath}\` (${a.name})`);
+    const attachBlock = attachLines.length > 0 ? `\n${attachLines.join('\n')}` : '';
+    const entry = `\n## ${stamp} (from phone — ${taskCode})\n${text.trim()}${attachBlock}\n`;
     fs.appendFileSync(notesPath, entry, 'utf8');
   }
 
