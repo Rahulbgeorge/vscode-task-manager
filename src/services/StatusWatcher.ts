@@ -6,17 +6,24 @@ import { reconcileStatusFile } from '../utils/taskUtils';
 export interface StatusWatcherCallbacks {
   onStatusUpdate: (taskId: string, status: WorkspaceStatusFile, checked: boolean) => void;
   onSyncError: (taskId: string, errorMessage: string) => void;
+  onPlanUpdate?: (taskId: string, planContent: string) => void;
 }
 
 export class StatusWatcher {
   private watchers = new Map<string, fs.FSWatcher>();
   private debounceTimers = new Map<string, NodeJS.Timeout>();
+  private planDebounceTimers = new Map<string, NodeJS.Timeout>();
   private selfWriteIgnoreUntil = new Map<string, number>();
+  private selfPlanWriteIgnoreUntil = new Map<string, number>();
 
   constructor(private readonly callbacks: StatusWatcherCallbacks) {}
 
   public ignoreBriefly(taskId: string, ms = 600): void {
     this.selfWriteIgnoreUntil.set(taskId, Date.now() + ms);
+  }
+
+  public ignorePlanBriefly(taskId: string, ms = 1000): void {
+    this.selfPlanWriteIgnoreUntil.set(taskId, Date.now() + ms);
   }
 
   public syncWatches(tasks: Task[]): void {
@@ -33,8 +40,13 @@ export class StatusWatcher {
       try {
         // Watch the workdoc/ directory so atomic write-and-rename updates are always caught
         const watcher = fs.watch(workdocDir, (_eventType, filename) => {
-          if (filename && filename.toString() !== 'status.json') return;
-          this.scheduleRead(task.id, task.code, path.join(workdocDir, 'status.json'));
+          const name = filename ? filename.toString() : '';
+          if (!name || name === 'status.json') {
+            this.scheduleRead(task.id, task.code, path.join(workdocDir, 'status.json'));
+          }
+          if (!name || name === 'PLAN.md') {
+            this.schedulePlanRead(task.id, path.join(workdocDir, 'PLAN.md'));
+          }
         });
         watcher.on('error', () => {
           this.disposeWatch(task.id);
@@ -104,6 +116,29 @@ export class StatusWatcher {
     }
   }
 
+  private schedulePlanRead(taskId: string, planPath: string): void {
+    if (!this.callbacks.onPlanUpdate) return;
+    const ignoreUntil = this.selfPlanWriteIgnoreUntil.get(taskId) ?? 0;
+    if (Date.now() < ignoreUntil) return;
+
+    const existing = this.planDebounceTimers.get(taskId);
+    if (existing) clearTimeout(existing);
+
+    const timer = setTimeout(() => {
+      this.planDebounceTimers.delete(taskId);
+      const nowIgnore = this.selfPlanWriteIgnoreUntil.get(taskId) ?? 0;
+      if (Date.now() < nowIgnore) return;
+      if (!fs.existsSync(planPath)) return;
+      try {
+        const content = fs.readFileSync(planPath, 'utf8');
+        this.callbacks.onPlanUpdate?.(taskId, content);
+      } catch {
+        // ignore transient read errors
+      }
+    }, 400);
+    this.planDebounceTimers.set(taskId, timer);
+  }
+
   private disposeWatch(taskId: string): void {
     const watcher = this.watchers.get(taskId);
     if (watcher) {
@@ -114,6 +149,11 @@ export class StatusWatcher {
     if (timer) {
       clearTimeout(timer);
       this.debounceTimers.delete(taskId);
+    }
+    const planTimer = this.planDebounceTimers.get(taskId);
+    if (planTimer) {
+      clearTimeout(planTimer);
+      this.planDebounceTimers.delete(taskId);
     }
   }
 

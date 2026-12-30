@@ -1,0 +1,11 @@
+{
+  "name": "AI Task Manager",
+  "short_name": "AI Tasks",
+  "description": "Live AI task overview and follow-up question replies via FCM + Firestore.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "orientation": "portrait",
+  "icons": []
+}

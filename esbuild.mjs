@@ -28,8 +28,7 @@ async function main() {
     return;
   }
 
-  const ctx = await esbuild.context({
-    entryPoints: ['src/extension.ts'],
+  const commonOpts = {
     bundle: true,
     format: 'cjs',
     minify: !isWatch,
@@ -37,16 +36,34 @@ async function main() {
     sourcesContent: false,
     platform: 'node',
     target: 'node20',
-    outfile: 'dist/extension.js',
-    external: ['vscode'],
     logLevel: 'info',
-  });
+  };
 
   if (isWatch) {
+    const ctx = await esbuild.context({
+      ...commonOpts,
+      entryPoints: ['src/extension.ts'],
+      outfile: 'dist/extension.js',
+      external: ['vscode'],
+    });
     await ctx.watch();
   } else {
-    await ctx.rebuild();
-    await ctx.dispose();
+    await esbuild.build({
+      ...commonOpts,
+      entryPoints: ['src/extension.ts'],
+      outfile: 'dist/extension.js',
+      external: ['vscode'],
+    });
+    await esbuild.build({
+      ...commonOpts,
+      entryPoints: ['src/mcp/server.ts'],
+      outfile: 'dist/mcp-server.js',
+    });
+    await esbuild.build({
+      ...commonOpts,
+      entryPoints: ['src/mcp/cliAsk.ts'],
+      outfile: 'dist/cli-ask.js',
+    });
   }
 }
 
