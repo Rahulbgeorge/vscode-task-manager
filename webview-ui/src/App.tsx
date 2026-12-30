@@ -34,10 +34,15 @@ import type {
   UpdateTaskPayload,
   WorkdocFileKey,
 } from '../../src/types';
-import { LIFECYCLE_STAGES, STAGE_LABELS } from '../../src/utils/taskUtils';
+import { STAGE_LABELS } from '../../src/utils/taskUtils';
 import { CreateTaskModal } from './components/CreateTaskModal';
 import { ProjectsDrawer } from './components/ProjectsDrawer';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import {
+  ALL_STAGE_FILTER_KEYS,
+  StageFilterDropdown,
+  type StageFilterKey,
+} from './components/StageFilterDropdown';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { nextRequestId, postMessage, subscribeMessages, viewMode } from './vscodeApi';
 
@@ -67,7 +72,9 @@ interface Toast {
 export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [search, setSearch] = useState('');
-  const [stageFilter, setStageFilter] = useState<LifecycleStage | 'all' | 'draft'>('all');
+  const [selectedStages, setSelectedStages] = useState<Set<StageFilterKey>>(
+    () => new Set(ALL_STAGE_FILTER_KEYS)
+  );
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [showArchived, setShowArchived] = useState(false);
@@ -301,9 +308,9 @@ export const App: React.FC = () => {
     const q = search.trim().toLowerCase();
     return snapshot.tasks.filter((t) => {
       if (!showArchived && t.archived) return false;
-      if (stageFilter === 'draft') {
-        if (!t.isDraft) return false;
-      } else if (stageFilter !== 'all' && t.stage !== stageFilter) {
+      if (t.isDraft) {
+        if (!selectedStages.has('draft')) return false;
+      } else if (!selectedStages.has(t.stage)) {
         return false;
       }
       if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
@@ -317,7 +324,7 @@ export const App: React.FC = () => {
         inRepos
       );
     });
-  }, [snapshot, search, stageFilter, priorityFilter, projectFilter, showArchived]);
+  }, [snapshot, search, selectedStages, priorityFilter, projectFilter, showArchived]);
 
   const detailTask: Task | undefined = useMemo(
     () => (detailTaskId ? snapshot?.tasks.find((t) => t.id === detailTaskId) : undefined),
@@ -453,12 +460,23 @@ export const App: React.FC = () => {
             { key: 'in_production' as const, label: 'In Production', value: counts.in_production, color: '#10b981' },
             { key: 'blocked' as const, label: 'Blocked', value: counts.blocked, color: '#f87171' },
           ].map((card) => {
-            const active = stageFilter === card.key;
+            const allSelected = selectedStages.size === ALL_STAGE_FILTER_KEYS.length;
+            const active = card.key === 'all'
+              ? allSelected
+              : !allSelected && selectedStages.has(card.key);
             return (
               <button
                 key={card.key}
                 type="button"
-                onClick={() => setStageFilter(card.key)}
+                onClick={() => {
+                  if (card.key === 'all') {
+                    setSelectedStages(new Set(ALL_STAGE_FILTER_KEYS));
+                  } else if (selectedStages.size === 1 && selectedStages.has(card.key)) {
+                    setSelectedStages(new Set(ALL_STAGE_FILTER_KEYS));
+                  } else {
+                    setSelectedStages(new Set([card.key]));
+                  }
+                }}
                 className="rounded-lg border px-3 py-2.5 text-left transition-all hover:bg-white/5"
                 style={{
                   background: active ? 'rgba(56,189,248,0.1)' : 'var(--bg-card)',
@@ -505,19 +523,12 @@ export const App: React.FC = () => {
           <option value="P3">P3 · Low</option>
         </select>
 
-        <select
-          value={stageFilter}
-          onChange={(e) => setStageFilter(e.target.value as LifecycleStage | 'all' | 'draft')}
-          className="px-2 py-1.5 text-xs"
-        >
-          <option value="all">All Stages</option>
-          <option value="draft">Drafts (Delayed)</option>
-          {LIFECYCLE_STAGES.map((st) => (
-            <option key={st} value={st}>
-              {STAGE_LABELS[st]}
-            </option>
-          ))}
-        </select>
+        <StageFilterDropdown
+          selectedStages={selectedStages}
+          onChange={setSelectedStages}
+          counts={counts}
+          stageStyles={STAGE_STYLES}
+        />
 
         {!isSidebar && snapshot.projects.length > 0 && (
           <select
