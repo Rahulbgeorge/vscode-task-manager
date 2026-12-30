@@ -5,6 +5,7 @@ import type {
   AgentQuestion,
   RegisteredDevice,
   SyncedTask,
+  SyncedWorkspaceGroup,
   TaskCommand,
   TaskEvent,
 } from '../types';
@@ -195,6 +196,18 @@ export class FirebaseClient {
 
   public async upsertTask(task: SyncedTask): Promise<void> {
     await this.setDoc(`tasks/${task.code}`, task as unknown as Record<string, unknown>, true);
+  }
+
+  public async upsertWorkspaceGroup(group: SyncedWorkspaceGroup): Promise<void> {
+    await this.setDoc(`workspaceGroups/${group.id}`, group as unknown as Record<string, unknown>, true);
+  }
+
+  public async deleteWorkspaceGroup(groupId: string): Promise<void> {
+    await this.deleteDoc(`workspaceGroups/${groupId}`);
+  }
+
+  public async listWorkspaceGroups(): Promise<SyncedWorkspaceGroup[]> {
+    return this.listCollection<SyncedWorkspaceGroup>('workspaceGroups');
   }
 
   public async upsertQuestion(question: AgentQuestion): Promise<void> {

@@ -379,17 +379,16 @@ export const App: React.FC = () => {
           >
             <RefreshCw className={`w-3.5 h-3.5 ${snapshot.scanning ? 'animate-spin' : ''}`} />
           </button>
-          {!isSidebar && (
-            <button
-              type="button"
-              onClick={() => setProjectsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs hover:bg-white/5"
-              style={{ borderColor: 'var(--border)' }}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              Projects
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setProjectsOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md border text-xs hover:bg-white/5"
+            style={{ borderColor: 'var(--border)' }}
+            title="Manage Workspace Groups (repo bundles)"
+          >
+            <Layers className="w-3.5 h-3.5 text-purple-300" />
+            {!isSidebar && 'Workspaces'}
+          </button>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -525,7 +524,7 @@ export const App: React.FC = () => {
             onChange={(e) => setProjectFilter(e.target.value)}
             className="px-2 py-1.5 text-xs"
           >
-            <option value="all">All Projects</option>
+            <option value="all">All Workspaces</option>
             {snapshot.projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -859,6 +858,7 @@ export const App: React.FC = () => {
           onPickFolder={pickFolder}
           onSubmit={handleCreateTask}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenProjects={() => setProjectsOpen(true)}
           onClose={() => setCreateOpen(false)}
         />
       )}
@@ -902,6 +902,7 @@ export const App: React.FC = () => {
         <ProjectsDrawer
           projects={snapshot.projects}
           repos={snapshot.repos}
+          firebaseEnabled={snapshot.settings.firebase.enabled}
           onSaveProject={(project) => postMessage({ type: 'saveProject', requestId: nextRequestId('proj'), project })}
           onDeleteProject={(projectId) => postMessage({ type: 'deleteProject', requestId: nextRequestId('delproj'), projectId })}
           onClose={() => setProjectsOpen(false)}

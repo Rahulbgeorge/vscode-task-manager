@@ -46,6 +46,7 @@ interface CreateTaskModalProps {
   onPickFolder: (purpose: 'repoRoot' | 'workspacesRoot' | 'customEditor' | 'existingFolder') => Promise<string | null>;
   onSubmit: (payload: CreateTaskPayload) => void;
   onOpenSettings: () => void;
+  onOpenProjects: () => void;
   onClose: () => void;
 }
 
@@ -61,6 +62,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   onPickFolder,
   onSubmit,
   onOpenSettings,
+  onOpenProjects,
   onClose,
 }) => {
   const existingCodes = useMemo(() => new Set(tasks.map((t) => t.code.toUpperCase())), [tasks]);
@@ -417,13 +419,22 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium mb-1">Project Group (optional)</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium">Workspace Group (optional)</label>
+                <button
+                  type="button"
+                  onClick={onOpenProjects}
+                  className="text-[10.5px] text-purple-300 hover:underline"
+                >
+                  + Manage
+                </button>
+              </div>
               <select
                 value={projectId}
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setProjectId(nextId);
-                  if (nextId && selectedRepos.length === 0) {
+                  if (nextId) {
                     const proj = projects.find((p) => p.id === nextId);
                     if (proj) {
                       for (const rid of proj.repoIds) {
@@ -435,7 +446,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
                 }}
                 className="w-full px-2.5 py-2"
               >
-                <option value="">None</option>
+                <option value="">None (pick repos manually)</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.repoIds.length})

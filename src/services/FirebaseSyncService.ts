@@ -2,10 +2,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type {
   AgentQuestion,
+  DiscoveredRepo,
   FirebaseSettings,
   LifecycleStage,
+  Project,
   QuestionResponse,
   ReplyAttachment,
+  RepoBranchOverride,
   Task,
   TaskEvent,
 } from '../types';
@@ -17,6 +20,7 @@ import {
   buildLocalReply,
   generateId,
   sanitizeTaskForSync,
+  sanitizeWorkspaceGroupForSync,
   truncateSafe,
 } from '../utils/replyUtils';
 import { STAGE_LABELS } from '../utils/taskUtils';
@@ -24,6 +28,9 @@ import { FirebaseClient, type PushSendResult } from './FirebaseClient';
 
 export interface FirebaseSyncCallbacks {
   getTasks: () => Task[];
+  getProjects?: () => Project[];
+  getRepos?: () => DiscoveredRepo[];
+  getBranchOverrides?: () => RepoBranchOverride;
   getSettings: () => FirebaseSettings;
   onPhoneReplyReceived: (task: Task, question: AgentQuestion) => void;
   onPhoneNoteReceived: (task: Task, noteText: string) => void;
@@ -90,10 +97,32 @@ export class FirebaseSyncService {
 
   public async syncAllActiveTasks(): Promise<void> {
     if (!this.isActive() || !this.client) return;
+    await this.syncAllWorkspaceGroups().catch(() => {});
     const tasks = this.callbacks.getTasks().filter((t) => !t.archived);
     for (const task of tasks) {
       await this.syncTask(task, false).catch(() => {});
     }
+  }
+
+  public async syncAllWorkspaceGroups(): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    const projects = this.callbacks.getProjects?.() ?? [];
+    for (const project of projects) {
+      await this.syncWorkspaceGroup(project).catch(() => {});
+    }
+  }
+
+  public async syncWorkspaceGroup(project: Project): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    const repos = this.callbacks.getRepos?.() ?? [];
+    const branchOverrides = this.callbacks.getBranchOverrides?.() ?? {};
+    const synced = sanitizeWorkspaceGroupForSync(project, repos, branchOverrides);
+    await this.client.upsertWorkspaceGroup(synced);
+  }
+
+  public async deleteWorkspaceGroup(projectId: string): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    await this.client.deleteWorkspaceGroup(projectId).catch(() => {});
   }
 
   public async syncTask(task: Task, checkStagePush = true): Promise<void> {
@@ -110,6 +139,9 @@ export class FirebaseSyncService {
 
     const { content: taskContent, updatedAt: taskUpdatedAt } = this.readWorkdocFile(task.workspacePath, 'TASK.md');
     const { content: planContent, updatedAt: planUpdatedAt } = this.readWorkdocFile(task.workspacePath, 'PLAN.md');
+    const workspaceGroupName = task.projectId
+      ? this.callbacks.getProjects?.().find((p) => p.id === task.projectId)?.name
+      : undefined;
     const synced = sanitizeTaskForSync(task, {
       waitingForReply: openQuestionCount > 0,
       openQuestionCount,
@@ -117,6 +149,7 @@ export class FirebaseSyncService {
       taskUpdatedAt,
       planContent,
       planUpdatedAt,
+      workspaceGroupName,
     });
     await this.client.upsertTask(synced);
 

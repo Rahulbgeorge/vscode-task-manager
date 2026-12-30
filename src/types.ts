@@ -30,9 +30,30 @@ export interface RepoBranchOverride {
 export interface Project {
   id: string;
   name: string;
+  description?: string;
   repoIds: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkspaceGroupRepo {
+  id: string;
+  name: string;
+  baseBranch: string;
+  remoteName?: string;
+  localPath?: string;
+}
+
+export interface SyncedWorkspaceGroup {
+  id: string;
+  name: string;
+  description?: string;
+  repoIds: string[];
+  repoNames: string[];
+  repos: WorkspaceGroupRepo[];
+  createdAt: string;
+  updatedAt: string;
+  lastSyncedAt: string;
 }
 
 export interface ContextAttachment {
@@ -184,6 +205,8 @@ export interface SyncedTask {
   statusSummary: string;
   repoNames: string[];
   branchName: string;
+  projectId?: string;
+  workspaceGroupName?: string;
   prUrls: string[];
   blockers: string[];
   waitingForReply: boolean;
@@ -319,7 +342,7 @@ export type ClientMessage =
   | { type: 'saveSettings'; requestId: string; settings: Partial<ExtensionSettings> }
   | { type: 'pickFolder'; requestId: string; purpose: 'repoRoot' | 'workspacesRoot' | 'customEditor' | 'existingFolder' }
   | { type: 'setRepoBranchOverride'; repoId: string; branch: string }
-  | { type: 'saveProject'; requestId: string; project: { id?: string; name: string; repoIds: string[] } }
+  | { type: 'saveProject'; requestId: string; project: { id?: string; name: string; description?: string; repoIds: string[] } }
   | { type: 'deleteProject'; requestId: string; projectId: string }
   | { type: 'answerQuestionLocally'; requestId: string; taskCode: string; questionId: string; text: string; selectedOptionIds?: string[]; approved?: boolean }
   | { type: 'cancelQuestionLocally'; requestId: string; taskCode: string; questionId: string }

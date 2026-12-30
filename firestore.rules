@@ -17,6 +17,10 @@ service cloud.firestore {
       allow read, write: if isOwner();
     }
 
+    match /workspaceGroups/{groupId} {
+      allow read, write: if isOwner();
+    }
+
     match /tasks/{taskCode} {
       allow read, write: if isOwner();
 
