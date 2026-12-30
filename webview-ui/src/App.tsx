@@ -43,6 +43,10 @@ import {
   StageFilterDropdown,
   type StageFilterKey,
 } from './components/StageFilterDropdown';
+import {
+  NO_WORKSPACE_KEY,
+  WorkspaceFilterDropdown,
+} from './components/WorkspaceFilterDropdown';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { nextRequestId, postMessage, subscribeMessages, viewMode } from './vscodeApi';
 
@@ -76,7 +80,7 @@ export const App: React.FC = () => {
     () => new Set(ALL_STAGE_FILTER_KEYS)
   );
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
-  const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<Set<string> | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [executingIds, setExecutingIds] = useState<Set<string>>(new Set());
@@ -303,6 +307,16 @@ export const App: React.FC = () => {
     return map;
   }, [activeTasks]);
 
+  const workspaceCounts = useMemo(() => {
+    const map: Record<string, number> = { [NO_WORKSPACE_KEY]: 0 };
+    const source = showArchived ? (snapshot?.tasks ?? []) : activeTasks;
+    for (const t of source) {
+      const key = t.projectId || NO_WORKSPACE_KEY;
+      map[key] = (map[key] || 0) + 1;
+    }
+    return map;
+  }, [activeTasks, showArchived, snapshot]);
+
   const filteredTasks = useMemo(() => {
     if (!snapshot) return [];
     const q = search.trim().toLowerCase();
@@ -314,7 +328,10 @@ export const App: React.FC = () => {
         return false;
       }
       if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
-      if (projectFilter !== 'all' && (t.projectId || '') !== projectFilter) return false;
+      if (selectedWorkspaceIds !== null) {
+        const wsKey = t.projectId || NO_WORKSPACE_KEY;
+        if (!selectedWorkspaceIds.has(wsKey)) return false;
+      }
       if (!q) return true;
       const inRepos = t.repos.some((r) => r.name.toLowerCase().includes(q));
       return (
@@ -324,7 +341,7 @@ export const App: React.FC = () => {
         inRepos
       );
     });
-  }, [snapshot, search, selectedStages, priorityFilter, projectFilter, showArchived]);
+  }, [snapshot, search, selectedStages, priorityFilter, selectedWorkspaceIds, showArchived]);
 
   const detailTask: Task | undefined = useMemo(
     () => (detailTaskId ? snapshot?.tasks.find((t) => t.id === detailTaskId) : undefined),
@@ -529,20 +546,12 @@ export const App: React.FC = () => {
           stageStyles={STAGE_STYLES}
         />
 
-        {!isSidebar && snapshot.projects.length > 0 && (
-          <select
-            value={projectFilter}
-            onChange={(e) => setProjectFilter(e.target.value)}
-            className="px-2 py-1.5 text-xs"
-          >
-            <option value="all">All Workspaces</option>
-            {snapshot.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        )}
+        <WorkspaceFilterDropdown
+          projects={snapshot.projects}
+          selectedWorkspaceIds={selectedWorkspaceIds}
+          onChange={setSelectedWorkspaceIds}
+          counts={workspaceCounts}
+        />
 
         {!isSidebar && (
           <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer ml-auto" style={{ color: 'var(--fg-muted)' }}>
@@ -569,8 +578,23 @@ export const App: React.FC = () => {
             <p className="text-xs mb-4" style={{ color: 'var(--fg-muted)' }}>
               {snapshot.tasks.length === 0
                 ? 'Create a task to spin up isolated repo worktrees, a workdoc/ space, and launch your editor.'
-                : 'Try clearing your search or changing the stage/priority filter.'}
+                : 'Try clearing your search or changing the stage, priority, or workspace filter.'}
             </p>
+            {snapshot.tasks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPriorityFilter('all');
+                  setSelectedStages(new Set(ALL_STAGE_FILTER_KEYS));
+                  setSelectedWorkspaceIds(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium hover:bg-white/5"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                Reset Filters
+              </button>
+            )}
             {snapshot.tasks.length === 0 && (
               <button
                 type="button"

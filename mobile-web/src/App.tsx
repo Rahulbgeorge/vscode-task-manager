@@ -34,6 +34,16 @@ import {
 } from './ImageAttachmentInput';
 import { MarkdownPreview } from './MarkdownPreview';
 import {
+  ALL_STAGES,
+  StageFilterDropdown,
+  type LifecycleStage,
+} from './StageFilterDropdown';
+import {
+  NO_WORKSPACE_KEY,
+  WorkspaceFilterDropdown,
+  type WorkspaceOption,
+} from './WorkspaceFilterDropdown';
+import {
   auth,
   db,
   getOrCreateDeviceId,
@@ -41,15 +51,6 @@ import {
   isFirebaseConfigured,
   registerAndroidPushToken,
 } from './firebase';
-
-type LifecycleStage =
-  | 'created'
-  | 'in_progress'
-  | 'under_completion'
-  | 'completed'
-  | 'pr_created'
-  | 'in_production'
-  | 'blocked';
 
 interface PlanExecutionState {
   status: 'approved' | 'changes_requested';
@@ -167,6 +168,10 @@ export function App() {
   const [tasks, setTasks] = useState<SyncedTask[]>([]);
   const [workspaceGroups, setWorkspaceGroups] = useState<SyncedWorkspaceGroup[]>([]);
   const [filter, setFilter] = useState<'all' | 'reply' | 'blocked' | 'done' | 'workspaces'>('all');
+  const [selectedStages, setSelectedStages] = useState<Set<LifecycleStage>>(
+    () => new Set(ALL_STAGES)
+  );
+  const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<Set<string> | null>(null);
   const [selectedCode, setSelectedCode] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('task');
@@ -210,14 +215,66 @@ export function App() {
     };
   }, [user]);
 
+  const stageCounts = useMemo(() => {
+    const map: Record<LifecycleStage, number> = {
+      created: 0,
+      in_progress: 0,
+      under_completion: 0,
+      completed: 0,
+      pr_created: 0,
+      in_production: 0,
+      blocked: 0,
+    };
+    for (const t of tasks) {
+      map[t.stage] = (map[t.stage] ?? 0) + 1;
+    }
+    return map;
+  }, [tasks]);
+
+  const workspaceOptions = useMemo<WorkspaceOption[]>(() => {
+    const byId = new Map<string, WorkspaceOption>();
+    for (const g of workspaceGroups) {
+      byId.set(g.id, { id: g.id, name: g.name });
+    }
+    // Include any workspace referenced on a task even if the group doc hasn't synced yet
+    for (const t of tasks) {
+      if (t.projectId && !byId.has(t.projectId)) {
+        byId.set(t.projectId, {
+          id: t.projectId,
+          name: t.workspaceGroupName || t.projectId,
+        });
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [workspaceGroups, tasks]);
+
+  const workspaceCounts = useMemo(() => {
+    const map: Record<string, number> = { [NO_WORKSPACE_KEY]: 0 };
+    for (const t of tasks) {
+      const key = t.projectId || NO_WORKSPACE_KEY;
+      map[key] = (map[key] ?? 0) + 1;
+    }
+    return map;
+  }, [tasks]);
+
+  const hasActiveDropdownFilters =
+    selectedStages.size !== ALL_STAGES.length || selectedWorkspaceIds !== null;
+
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {
-      if (filter === 'reply') return t.waitingForReply || t.openQuestionCount > 0;
-      if (filter === 'blocked') return t.stage === 'blocked';
-      if (filter === 'done') return t.checked || ['completed', 'in_production'].includes(t.stage);
+      if (filter === 'reply' && !(t.waitingForReply || t.openQuestionCount > 0)) return false;
+      if (filter === 'blocked' && t.stage !== 'blocked') return false;
+      if (filter === 'done' && !(t.checked || ['completed', 'in_production'].includes(t.stage))) {
+        return false;
+      }
+      if (!selectedStages.has(t.stage)) return false;
+      if (selectedWorkspaceIds !== null) {
+        const wsKey = t.projectId || NO_WORKSPACE_KEY;
+        if (!selectedWorkspaceIds.has(wsKey)) return false;
+      }
       return true;
     });
-  }, [tasks, filter]);
+  }, [tasks, filter, selectedStages, selectedWorkspaceIds]);
 
   const selectedTask = tasks.find((t) => t.code === selectedCode) ?? null;
 
@@ -334,6 +391,34 @@ export function App() {
         ))}
       </div>
 
+      {filter !== 'workspaces' && (
+        <div className="px-4 pb-3 flex flex-wrap items-center gap-2">
+          <StageFilterDropdown
+            selectedStages={selectedStages}
+            onChange={setSelectedStages}
+            counts={stageCounts}
+          />
+          <WorkspaceFilterDropdown
+            workspaces={workspaceOptions}
+            selectedWorkspaceIds={selectedWorkspaceIds}
+            onChange={setSelectedWorkspaceIds}
+            counts={workspaceCounts}
+          />
+          {hasActiveDropdownFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedStages(new Set(ALL_STAGES));
+                setSelectedWorkspaceIds(null);
+              }}
+              className="text-xs text-sky-400 hover:text-sky-300 px-2 py-1"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      )}
+
       <main className="px-4 space-y-3">
         {filter === 'workspaces' ? (
           workspaceGroups.length === 0 ? (
@@ -375,7 +460,22 @@ export function App() {
             ))
           )
         ) : filteredTasks.length === 0 ? (
-          <div className="text-center py-12 text-sm text-slate-500">No tasks match this filter yet.</div>
+          <div className="text-center py-12 space-y-3">
+            <div className="text-sm text-slate-500">No tasks match this filter yet.</div>
+            {(hasActiveDropdownFilters || filter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilter('all');
+                  setSelectedStages(new Set(ALL_STAGES));
+                  setSelectedWorkspaceIds(null);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800"
+              >
+                Reset filters
+              </button>
+            )}
+          </div>
         ) : (
           filteredTasks.map((task) => (
             <button
