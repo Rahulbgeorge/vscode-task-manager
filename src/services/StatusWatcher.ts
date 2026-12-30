@@ -30,7 +30,7 @@ export class StatusWatcher {
     const activeIds = new Set<string>();
 
     for (const task of tasks) {
-      if (task.archived) continue;
+      if (task.archived || task.isDraft) continue;
       const workdocDir = path.join(task.workspacePath, 'workdoc');
       if (!fs.existsSync(workdocDir)) continue;
       activeIds.add(task.id);

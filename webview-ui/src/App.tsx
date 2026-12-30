@@ -5,13 +5,16 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   ExternalLink,
   FileCode2,
   Folder,
   FolderGit2,
   FolderOpen,
   Layers,
+  Loader2,
   Maximize2,
+  Play,
   Plus,
   RefreshCw,
   Rocket,
@@ -63,11 +66,12 @@ interface Toast {
 export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [search, setSearch] = useState('');
-  const [stageFilter, setStageFilter] = useState<LifecycleStage | 'all'>('all');
+  const [stageFilter, setStageFilter] = useState<LifecycleStage | 'all' | 'draft'>('all');
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [showArchived, setShowArchived] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [executingIds, setExecutingIds] = useState<Set<string>>(new Set());
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createSubmitting, setCreateSubmitting] = useState(false);
@@ -171,7 +175,7 @@ export const App: React.FC = () => {
 
   const handleCreateTask = useCallback(
     (payload: CreateTaskPayload) => {
-      const requestId = nextRequestId('create');
+      const requestId = nextRequestId(payload.isDraft ? 'draft' : 'create');
       setCreateSubmitting(true);
       setCreateError(undefined);
       pendingActions.current.set(requestId, (ok, error, message) => {
@@ -180,10 +184,32 @@ export const App: React.FC = () => {
           setCreateOpen(false);
           if (message) pushToast('info', message);
         } else {
-          setCreateError(error || 'Failed to create task.');
+          setCreateError(error || (payload.isDraft ? 'Failed to save draft.' : 'Failed to create task.'));
         }
       });
-      postMessage({ type: 'createTask', requestId, payload });
+      if (payload.isDraft) {
+        postMessage({ type: 'createDraft', requestId, payload });
+      } else {
+        postMessage({ type: 'createTask', requestId, payload });
+      }
+    },
+    [pushToast]
+  );
+
+  const handleExecuteTask = useCallback(
+    (taskId: string, withCli = false) => {
+      const requestId = nextRequestId('exec');
+      setExecutingIds((prev) => new Set(prev).add(taskId));
+      pendingActions.current.set(requestId, (ok, error, message) => {
+        setExecutingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(taskId);
+          return next;
+        });
+        if (ok && message) pushToast('info', message);
+        else if (!ok && error) pushToast('error', error);
+      });
+      postMessage({ type: 'executeTask', requestId, taskId, withCli });
     },
     [pushToast]
   );
@@ -234,6 +260,7 @@ export const App: React.FC = () => {
   const counts = useMemo(() => {
     const map: Record<string, number> = {
       total: activeTasks.length,
+      draft: 0,
       created: 0,
       in_progress: 0,
       under_completion: 0,
@@ -243,6 +270,7 @@ export const App: React.FC = () => {
       blocked: 0,
     };
     for (const t of activeTasks) {
+      if (t.isDraft) map.draft += 1;
       map[t.stage] = (map[t.stage] || 0) + 1;
     }
     return map;
@@ -253,7 +281,11 @@ export const App: React.FC = () => {
     const q = search.trim().toLowerCase();
     return snapshot.tasks.filter((t) => {
       if (!showArchived && t.archived) return false;
-      if (stageFilter !== 'all' && t.stage !== stageFilter) return false;
+      if (stageFilter === 'draft') {
+        if (!t.isDraft) return false;
+      } else if (stageFilter !== 'all' && t.stage !== stageFilter) {
+        return false;
+      }
       if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
       if (projectFilter !== 'all' && (t.projectId || '') !== projectFilter) return false;
       if (!q) return true;
@@ -390,11 +422,12 @@ export const App: React.FC = () => {
 
       {/* Overview KPI Strip (Dashboard mode) */}
       {!isSidebar && (
-        <section className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mb-4">
+        <section className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 mb-4">
           {[
             { key: 'all' as const, label: 'Total', value: counts.total, color: '#e5e7eb' },
+            { key: 'draft' as const, label: 'Drafts', value: counts.draft, color: '#fbbf24' },
             { key: 'in_progress' as const, label: 'In Progress', value: counts.in_progress, color: '#38bdf8' },
-            { key: 'under_completion' as const, label: 'Under Completion', value: counts.under_completion, color: '#fbbf24' },
+            { key: 'under_completion' as const, label: 'Under Completion', value: counts.under_completion, color: '#f59e0b' },
             { key: 'completed' as const, label: 'Completed', value: counts.completed, color: '#34d399' },
             { key: 'pr_created' as const, label: 'PR Created', value: counts.pr_created, color: '#a78bfa' },
             { key: 'in_production' as const, label: 'In Production', value: counts.in_production, color: '#10b981' },
@@ -454,10 +487,11 @@ export const App: React.FC = () => {
 
         <select
           value={stageFilter}
-          onChange={(e) => setStageFilter(e.target.value as LifecycleStage | 'all')}
+          onChange={(e) => setStageFilter(e.target.value as LifecycleStage | 'all' | 'draft')}
           className="px-2 py-1.5 text-xs"
         >
           <option value="all">All Stages</option>
+          <option value="draft">Drafts (Delayed)</option>
           {LIFECYCLE_STAGES.map((st) => (
             <option key={st} value={st}>
               {STAGE_LABELS[st]}
@@ -580,14 +614,28 @@ export const App: React.FC = () => {
                         </span>
                       </button>
 
-                      {/* Stage pill */}
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0"
-                        style={{ background: stageStyle.bg, color: stageStyle.text }}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full" style={{ background: stageStyle.dot }} />
-                        {STAGE_LABELS[task.stage]}
-                      </span>
+                      {/* Stage / Draft pill */}
+                      {task.isDraft ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 border"
+                          style={{
+                            background: 'rgba(251,191,36,0.12)',
+                            color: '#fde68a',
+                            borderColor: 'rgba(251,191,36,0.35)',
+                          }}
+                        >
+                          <Clock className="w-3 h-3" />
+                          Draft · Delayed
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0"
+                          style={{ background: stageStyle.bg, color: stageStyle.text }}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: stageStyle.dot }} />
+                          {STAGE_LABELS[task.stage]}
+                        </span>
+                      )}
 
                       {task.syncError && (
                         <span className="inline-flex items-center gap-1 text-[10.5px] text-red-400" title={task.syncError}>
@@ -679,38 +727,57 @@ export const App: React.FC = () => {
                       <option value="P3">P3</option>
                     </select>
 
-                    <button
-                      type="button"
-                      onClick={() => handleLaunchTask(task.id, false)}
-                      className="p-1.5 rounded border hover:bg-white/10"
-                      style={{ borderColor: 'var(--border)' }}
-                      title={`Open in ${snapshot.settings.editor}`}
-                    >
-                      <Rocket className="w-3.5 h-3.5 text-sky-400" />
-                    </button>
-
-                    {!isSidebar && snapshot.settings.launchCommand && (
+                    {task.isDraft ? (
                       <button
                         type="button"
-                        onClick={() => handleLaunchTask(task.id, true)}
-                        className="p-1.5 rounded border hover:bg-white/10"
-                        style={{ borderColor: 'var(--border)' }}
-                        title={`Launch + ${snapshot.settings.launchCommand}`}
+                        disabled={executingIds.has(task.id)}
+                        onClick={() => handleExecuteTask(task.id, Boolean(snapshot.settings.launchCommand))}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-60 transition-colors"
+                        title="Provision workspace and execute task now"
                       >
-                        <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                        {executingIds.has(task.id) ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Play className="w-3 h-3" />
+                        )}
+                        {isSidebar ? 'Run' : 'Execute Task'}
                       </button>
-                    )}
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleLaunchTask(task.id, false)}
+                          className="p-1.5 rounded border hover:bg-white/10"
+                          style={{ borderColor: 'var(--border)' }}
+                          title={`Open in ${snapshot.settings.editor}`}
+                        >
+                          <Rocket className="w-3.5 h-3.5 text-sky-400" />
+                        </button>
 
-                    {!isSidebar && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenWorkdocFile(task.id, 'status.json')}
-                        className="p-1.5 rounded border hover:bg-white/10"
-                        style={{ borderColor: 'var(--border)' }}
-                        title="Open workdoc/status.json"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                      </button>
+                        {!isSidebar && snapshot.settings.launchCommand && (
+                          <button
+                            type="button"
+                            onClick={() => handleLaunchTask(task.id, true)}
+                            className="p-1.5 rounded border hover:bg-white/10"
+                            style={{ borderColor: 'var(--border)' }}
+                            title={`Launch + ${snapshot.settings.launchCommand}`}
+                          >
+                            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                          </button>
+                        )}
+
+                        {!isSidebar && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenWorkdocFile(task.id, 'status.json')}
+                            className="p-1.5 rounded border hover:bg-white/10"
+                            style={{ borderColor: 'var(--border)' }}
+                            title="Open workdoc/status.json"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </>
                     )}
 
                     <button
@@ -751,7 +818,9 @@ export const App: React.FC = () => {
         <TaskDetailDrawer
           task={detailTask}
           settings={snapshot.settings}
+          executing={executingIds.has(detailTask.id)}
           onUpdate={handleUpdateTask}
+          onExecute={handleExecuteTask}
           onLaunch={handleLaunchTask}
           onOpenWorkdocFile={handleOpenWorkdocFile}
           onOpenWorkdocFolder={handleOpenWorkdocFolder}

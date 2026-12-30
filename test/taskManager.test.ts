@@ -9,6 +9,7 @@ import { GitWorktreeService } from '../src/services/GitWorktreeService';
 import { RepoDiscoveryService } from '../src/services/RepoDiscoveryService';
 import { StatusWatcher } from '../src/services/StatusWatcher';
 import { WorkspaceProvisioner } from '../src/services/WorkspaceProvisioner';
+import { TaskStore } from '../src/store/TaskStore';
 import {
   buildAgentPromptMarkdown,
   buildCodeWorkspaceJson,
@@ -286,6 +287,84 @@ describe('WorkspaceProvisioner & StatusWatcher', () => {
       assert.deepEqual(repos.map((r) => r.name), ['fresh-service', 'legacy-notes']);
 
       await provisioner.cleanupWorkspace(task);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('stores draft tasks without provisioning worktrees and ignores them in StatusWatcher until executed', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-tm-draft-'));
+    try {
+      const repoPath = path.join(tmpRoot, 'shared-repo');
+      const workspacesRoot = path.join(tmpRoot, 'workspaces');
+      const dataDir = path.join(tmpRoot, 'data');
+      initTempRepo(repoPath, 'development');
+
+      const store = new TaskStore(dataDir);
+      const git = new GitWorktreeService();
+      const provisioner = new WorkspaceProvisioner(git);
+      const pathsA = provisioner.computeWorkspacePaths(workspacesRoot, 'DRF01', 'First draft on shared repo');
+      const pathsB = provisioner.computeWorkspacePaths(workspacesRoot, 'DRF02', 'Second draft on shared repo');
+
+      const makeDraft = (id: string, code: string, title: string, p: { workspacePath: string; workspaceFile: string }): Task => ({
+        id,
+        code,
+        title,
+        description: 'Delayed task',
+        priority: 'P2',
+        checked: false,
+        stage: 'created',
+        repos: [
+          {
+            repoId: 'r-shared',
+            name: 'shared-repo',
+            localPath: repoPath,
+            baseBranch: 'development',
+            remoteName: '',
+          },
+        ],
+        workspacePath: p.workspacePath,
+        workspaceFile: p.workspaceFile,
+        branchName: `task/${code}`,
+        attachments: [],
+        prUrls: [],
+        progressPercent: 0,
+        statusSummary: 'Draft saved — click Execute Task to provision workspace and start.',
+        blockers: [],
+        isDraft: true,
+        archived: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      const draftA = makeDraft('d-1', 'DRF01', 'First draft on shared repo', pathsA);
+      const draftB = makeDraft('d-2', 'DRF02', 'Second draft on shared repo', pathsB);
+      store.addTask(draftA);
+      store.addTask(draftB);
+
+      assert.equal(fs.existsSync(pathsA.workspacePath), false);
+      assert.equal(fs.existsSync(pathsB.workspacePath), false);
+      assert.equal(store.getTaskByCode('DRF01')?.isDraft, true);
+      assert.equal(store.getTaskByCode('DRF02')?.isDraft, true);
+
+      const syncErrors: string[] = [];
+      const watcher = new StatusWatcher({
+        onStatusUpdate: () => {},
+        onSyncError: (_id, err) => syncErrors.push(err),
+      });
+      watcher.syncWatches(store.getTasks());
+      assert.equal(syncErrors.length, 0);
+
+      // Execute only the first draft
+      await provisioner.provision(draftA, false);
+      store.updateTask(draftA.id, (t) => ({ ...t, isDraft: false }));
+      assert.equal(fs.existsSync(pathsA.workspaceFile), true);
+      assert.equal(fs.existsSync(pathsB.workspacePath), false);
+      assert.equal(store.getTaskByCode('DRF01')?.isDraft, false);
+      assert.equal(store.getTaskByCode('DRF02')?.isDraft, true);
+
+      watcher.dispose();
+      await provisioner.cleanupWorkspace(draftA);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

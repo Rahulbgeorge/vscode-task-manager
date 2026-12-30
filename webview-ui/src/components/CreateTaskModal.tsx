@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AtSign,
+  Clock,
   FileCode2,
   Folder,
   FolderGit2,
@@ -290,10 +291,27 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
       repos: selectedRepos,
       attachments,
       launchAfterCreate,
+      isDraft: false,
     });
   };
 
-  const canSubmit = Boolean(title.trim()) && codeValid && !codeDuplicate && selectedRepos.length > 0 && !submitting;
+  const handleSaveDraft = () => {
+    if (!title.trim() || !codeValid || codeDuplicate || submitting) return;
+    onSubmit({
+      code,
+      title: title.trim(),
+      description,
+      priority,
+      projectId: projectId || undefined,
+      repos: selectedRepos,
+      attachments,
+      launchAfterCreate: false,
+      isDraft: true,
+    });
+  };
+
+  const canSaveDraft = Boolean(title.trim()) && codeValid && !codeDuplicate && !submitting;
+  const canSubmit = canSaveDraft && selectedRepos.length > 0;
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4">
@@ -754,36 +772,52 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
         </form>
 
         <div
-          className="flex items-center justify-end gap-2 px-5 py-3 border-t"
+          className="flex items-center justify-between gap-2 px-5 py-3 border-t"
           style={{ borderColor: 'var(--border)', background: 'var(--bg-card)' }}
         >
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!canSubmit}
-            onClick={handleSubmit}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-medium transition-colors"
-            style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Provisioning…
-              </>
-            ) : (
-              <>
-                <Rocket className="w-3.5 h-3.5" />
-                Create Workspace
-              </>
-            )}
-          </button>
+          <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--fg-muted)' }}>
+            Save as draft to delay worktree creation until you click Execute Task.
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!canSaveDraft}
+              onClick={handleSaveDraft}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium hover:bg-amber-500/15 disabled:opacity-45 transition-colors text-amber-300"
+              style={{ borderColor: 'rgba(251,191,36,0.45)' }}
+              title="Save task as a draft without creating worktrees or launching yet"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              Save Draft (Delay)
+            </button>
+            <button
+              type="button"
+              disabled={!canSubmit}
+              onClick={handleSubmit}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-medium transition-colors"
+              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Provisioning…
+                </>
+              ) : (
+                <>
+                  <Rocket className="w-3.5 h-3.5" />
+                  Create Workspace
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
     </div>
