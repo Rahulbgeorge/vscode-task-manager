@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import test from 'node:test';
 import type { Task } from '../src/types';
+import {
+  materializeResponseAttachments,
+  saveAttachmentsToInbox,
+} from '../src/utils/attachmentUtils';
 import {
   buildAgentQuestion,
   buildFcmNotificationPayload,
@@ -83,16 +90,57 @@ test('sanitizeTaskForSync strips absolute repo paths and clamps progress', () =>
   const synced = sanitizeTaskForSync(task, {
     waitingForReply: true,
     openQuestionCount: 1,
+    taskContent: '# AIR01\nUse ask_user via Firebase',
+    taskUpdatedAt: '2026-12-29T00:30:00.000Z',
     planContent: '# Plan\n- [ ] Step 1',
     planUpdatedAt: '2026-12-29T01:00:00.000Z',
+    planExecution: {
+      status: 'approved',
+      feedback: 'Looks good, proceed',
+      updatedAt: '2026-12-29T01:05:00.000Z',
+      source: 'phone',
+    },
   });
   assert.equal(synced.progressPercent, 100);
   assert.deepEqual(synced.repoNames, ['ai-task-manager']);
   assert.equal(synced.waitingForReply, true);
   assert.equal(synced.openQuestionCount, 1);
+  assert.equal(synced.taskContent, '# AIR01\nUse ask_user via Firebase');
+  assert.equal(synced.taskUpdatedAt, '2026-12-29T00:30:00.000Z');
   assert.equal(synced.planContent, '# Plan\n- [ ] Step 1');
   assert.equal(synced.planUpdatedAt, '2026-12-29T01:00:00.000Z');
+  assert.equal(synced.planExecution?.status, 'approved');
   assert.equal(JSON.stringify(synced).includes('/Users/secret'), false);
+});
+
+test('saveAttachmentsToInbox writes images and strips dataUrl in materialized reply', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-tm-att-'));
+  try {
+    // 1x1 transparent PNG
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const saved = saveAttachmentsToInbox(tmpDir, [
+      { id: 'img_1', name: 'Bug Screenshot.png', mimeType: 'image/png', dataUrl: tinyPngDataUrl },
+    ]);
+    assert.equal(saved.length, 1);
+    assert.ok(saved[0].localPath && fs.existsSync(saved[0].localPath));
+    assert.equal(saved[0].dataUrl, undefined);
+
+    const materialized = materializeResponseAttachments(tmpDir, {
+      text: 'See attached',
+      answeredByDeviceId: 'dev_1',
+      source: 'phone',
+      answeredAt: '2026-12-30T00:00:00.000Z',
+      attachments: [
+        { id: 'img_2', name: 'ref.png', mimeType: 'image/png', dataUrl: tinyPngDataUrl },
+      ],
+    });
+    assert.equal(materialized?.attachmentPaths?.length, 1);
+    assert.ok(materialized?.attachmentPaths?.[0] && fs.existsSync(materialized.attachmentPaths[0]));
+    assert.equal(materialized?.attachments?.[0].dataUrl, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('buildFcmNotificationPayload creates deep link and tag', () => {

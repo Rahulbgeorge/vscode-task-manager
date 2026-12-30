@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import type {
   AgentQuestion,
+  PlanExecutionState,
   QuestionOption,
   QuestionResponse,
   QuestionType,
@@ -12,6 +13,7 @@ const MAX_DESCRIPTION_LEN = 2000;
 const MAX_CONTEXT_LEN = 1500;
 const MAX_PROMPT_LEN = 1000;
 const MAX_PLAN_LEN = 50_000;
+const MAX_TASK_DOC_LEN = 50_000;
 
 export function generateId(prefix: string): string {
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
@@ -87,8 +89,11 @@ export function sanitizeTaskForSync(
     waitingForReply?: boolean;
     openQuestionCount?: number;
     lastAgentMessage?: string;
+    taskContent?: string;
+    taskUpdatedAt?: string;
     planContent?: string;
     planUpdatedAt?: string;
+    planExecution?: PlanExecutionState;
   }
 ): SyncedTask {
   const now = new Date().toISOString();
@@ -108,8 +113,11 @@ export function sanitizeTaskForSync(
     waitingForReply: extra?.waitingForReply ?? false,
     openQuestionCount: extra?.openQuestionCount ?? 0,
     ...(extra?.lastAgentMessage ? { lastAgentMessage: truncateSafe(extra.lastAgentMessage, 300) } : {}),
+    ...(extra?.taskContent !== undefined ? { taskContent: truncateSafe(extra.taskContent, MAX_TASK_DOC_LEN) } : {}),
+    ...(extra?.taskUpdatedAt ? { taskUpdatedAt: extra.taskUpdatedAt } : {}),
     ...(extra?.planContent !== undefined ? { planContent: truncateSafe(extra.planContent, MAX_PLAN_LEN) } : {}),
     ...(extra?.planUpdatedAt ? { planUpdatedAt: extra.planUpdatedAt } : {}),
+    ...(extra?.planExecution ? { planExecution: extra.planExecution } : {}),
     archived: task.archived,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,

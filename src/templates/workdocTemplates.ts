@@ -42,6 +42,15 @@ ${repoLines.join('\n')}
 ## Attached Context (\`@\` mentions)
 ${attachmentLines.join('\n')}
 
+## Asking the User (\`ask_user\` / \`ask_question\` via Firebase)
+When you need clarification, confirmation, or approval from the user, use **Firebase (FCM + Firestore)** so your question reaches the user's Android/Web UI immediately and waits for their reply:
+- **Preferred (MCP)**: Call \`ask_user\` with \`taskCode: "${task.code}"\`, \`prompt\`, optional \`type\` (\`text | single_choice | multi_choice | approval\`), and \`options\`. It pushes an FCM notification and waits indefinitely until answered from the Web UI/phone or locally via \`workdoc/inbox/<questionId>.reply.json\`.
+- **Plan Execution Approval**: After writing \`workdoc/PLAN.md\`, call \`ask_user\` with \`taskCode: "${task.code}"\`, \`type: "approval"\`, and a concise summary prompt asking to confirm execution (or inspect \`workdoc/inbox/plan_execution.json\` when the user clicks **Execute Plan** in the Web UI).
+- **Screenshots / Image References**: Users can drag-and-drop screenshots in the Web UI. Saved image paths appear in \`response.attachmentPaths\` and in \`workdoc/inbox/attachments/\` (and are linked inside \`workdoc/inbox/notes.md\`).
+- **Non-blocking updates (MCP)**: Call \`notify_user\` for milestone/blocker alerts or \`sync_task_status\` to update \`workdoc/status.json\` and mirror to Firestore.
+- **Check incoming notes**: Call \`list_task_notes\` (or read \`workdoc/inbox/notes.md\`) for ad-hoc instructions sent from the Web UI/phone.
+- **CLI fallback (without MCP)**: Run \`node <extension>/dist/cli-ask.js --task ${task.code} --prompt "..."\`.
+
 ## Documentation & Status
 - Read \`workdoc/AGENT_PROMPT.md\` before making changes.
 - Write implementation plans in \`workdoc/PLAN.md\`.
@@ -82,6 +91,8 @@ ${JSON.stringify(initialStatus, null, 2)}
 ## Asking the User (Phone Reply Support via FCM + Firestore)
 When you need clarification, confirmation, or approval from the user:
 - **Preferred (MCP)**: Call \`ask_user\` with \`taskCode: "${task.code}"\`, \`prompt\`, optional \`type\` (\`text | single_choice | multi_choice | approval\`), and \`options\`. It immediately pushes an FCM notification to the user's Android phone and **waits indefinitely** until answered from the phone or locally via \`workdoc/inbox/<questionId>.reply.json\`.
+- **Plan Execution Approval**: After writing \`workdoc/PLAN.md\`, call \`ask_user\` with \`type: "approval"\` so the user can approve or send feedback via the **Execute Plan** controls in the Web UI/phone. Decisions are also saved to \`workdoc/inbox/plan_execution.json\`.
+- **Image / Screenshot Attachments**: Screenshots attached in the Web UI are saved locally under \`workdoc/inbox/attachments/\` and referenced in \`response.attachmentPaths\` and \`workdoc/inbox/notes.md\`.
 - **Non-blocking updates (MCP)**: Call \`notify_user\` for milestone/blocker alerts or \`sync_task_status\` to update \`workdoc/status.json\` and mirror to Firestore.
 - **Check incoming notes**: Call \`list_task_notes\` (or read \`workdoc/inbox/notes.md\`) for ad-hoc instructions sent from the phone.
 - **Without MCP (CLI fallback)**: Run \`node <extension>/dist/cli-ask.js --task ${task.code} --prompt "..."\`.

@@ -173,6 +173,9 @@ describe('WorkspaceProvisioner & StatusWatcher', () => {
 
       const taskMd = buildTaskMarkdown(task);
       assert.match(taskMd, /\.\.\/SEC01_auth-service\/src\/index\.ts/);
+      assert.match(taskMd, /ask_user/);
+      assert.match(taskMd, /Firebase \(FCM \+ Firestore\)/);
+      assert.match(taskMd, /plan_execution\.json/);
       assert.match(buildAgentPromptMarkdown(task), /workdoc\/status\.json/);
       const wsJson = JSON.parse(buildCodeWorkspaceJson(task));
       assert.equal(wsJson.folders.length, 2);

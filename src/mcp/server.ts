@@ -5,6 +5,7 @@ import * as readline from 'readline';
 import { FirebaseClient } from '../services/FirebaseClient';
 import { TaskStore } from '../store/TaskStore';
 import type { AgentQuestion, QuestionOption, QuestionResponse, QuestionType, TaskEvent } from '../types';
+import { materializeResponseAttachments } from '../utils/attachmentUtils';
 import {
   buildAgentQuestion,
   computePollIntervalMs,
@@ -236,11 +237,12 @@ export async function askUserAndWait(args: {
           const remote = await client.getQuestion(taskCode, question.id);
           if (remote && (remote.status === 'answered' || remote.status === 'cancelled')) {
             const source: 'phone' | 'local' = remote.response?.source ?? 'phone';
+            const materialized = materializeResponseAttachments(workspacePath, remote.response);
             writeReplyFile(workspacePath, {
               questionId: question.id,
               taskCode,
               status: remote.status,
-              response: remote.response,
+              response: materialized,
             });
             // Refresh waitingForReply badge on task card
             if (task) {
@@ -260,7 +262,7 @@ export async function askUserAndWait(args: {
               source,
               questionId: question.id,
               taskCode,
-              response: remote.response,
+              response: materialized,
             });
             return;
           }
