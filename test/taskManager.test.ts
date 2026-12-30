@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { ContextIndexer } from '../src/services/ContextIndexer';
 import { GitWorktreeService } from '../src/services/GitWorktreeService';
+import { PullRequestService } from '../src/services/PullRequestService';
 import { RepoDiscoveryService } from '../src/services/RepoDiscoveryService';
 import { StatusWatcher } from '../src/services/StatusWatcher';
 import { WorkspaceProvisioner } from '../src/services/WorkspaceProvisioner';
@@ -17,6 +18,8 @@ import {
 } from '../src/templates/workdocTemplates';
 import type { Task } from '../src/types';
 import {
+  PIPELINE_STAGES,
+  STAGE_LABELS,
   fuzzyScore,
   isValidTaskCode,
   normalizeTaskCode,
@@ -52,10 +55,31 @@ describe('taskUtils', () => {
   });
 
   it('reconciles status.json boolean flags with canonical stage', () => {
+    assert.equal(STAGE_LABELS.under_completion, 'Completed Coding');
+    assert.deepEqual(PIPELINE_STAGES, [
+      'created',
+      'in_progress',
+      'under_completion',
+      'pr_created',
+      'completed',
+      'in_production',
+    ]);
+
     const r1 = reconcileStatusFile({ stage: 'in_progress', is_pr_created: true, prUrls: ['https://example.com/pr/1'] }, 'SEC01');
     assert.equal(r1.status.stage, 'pr_created');
-    assert.equal(r1.status.is_completed, true);
-    assert.equal(r1.checked, true);
+    assert.equal(r1.status.is_pr_created, true);
+    assert.equal(r1.status.is_completed, false);
+    assert.equal(r1.checked, false);
+
+    // User can mark task completed after PR is created without reverting to pr_created
+    const r1Done = reconcileStatusFile(
+      { stage: 'completed', is_completed: true, is_pr_created: true, prUrls: ['https://example.com/pr/1'] },
+      'SEC01'
+    );
+    assert.equal(r1Done.status.stage, 'completed');
+    assert.equal(r1Done.status.is_completed, true);
+    assert.equal(r1Done.status.is_pr_created, true);
+    assert.equal(r1Done.checked, true);
 
     const r2 = reconcileStatusFile({ stage: 'in_progress', under_completion: true, progressPercent: 85 }, 'SEC01');
     assert.equal(r2.status.stage, 'under_completion');
@@ -368,6 +392,157 @@ describe('WorkspaceProvisioner & StatusWatcher', () => {
 
       watcher.dispose();
       await provisioner.cleanupWorkspace(draftA);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('PullRequestService', () => {
+  it('pulls fresh base branch, pushes, and raises PR on clean worktree', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-tm-pr-'));
+    try {
+      const bareRemote = path.join(tmpRoot, 'remote.git');
+      const repoPath = path.join(tmpRoot, 'app-repo');
+      const workspacesRoot = path.join(tmpRoot, 'workspaces');
+
+      execFileSync('git', ['init', '--bare', '-b', 'development', bareRemote], { stdio: 'ignore' });
+      initTempRepo(repoPath, 'development');
+      execFileSync('git', ['remote', 'add', 'origin', bareRemote], { cwd: repoPath, stdio: 'ignore' });
+      execFileSync('git', ['push', '-u', 'origin', 'development'], { cwd: repoPath, stdio: 'ignore' });
+
+      const git = new GitWorktreeService();
+      const provisioner = new WorkspaceProvisioner(git);
+      const paths = provisioner.computeWorkspacePaths(workspacesRoot, 'PR001', 'Clean PR flow');
+      const task: Task = {
+        id: 't-pr-1',
+        code: 'PR001',
+        title: 'Clean PR flow',
+        description: 'Test PR flow',
+        priority: 'P2',
+        checked: false,
+        stage: 'under_completion',
+        repos: [
+          {
+            repoId: 'r-pr',
+            name: 'app-repo',
+            localPath: repoPath,
+            baseBranch: 'development',
+            remoteName: 'origin',
+          },
+        ],
+        workspacePath: paths.workspacePath,
+        workspaceFile: paths.workspaceFile,
+        branchName: 'task/PR001',
+        attachments: [],
+        prUrls: [],
+        progressPercent: 75,
+        statusSummary: 'Coding complete',
+        blockers: [],
+        archived: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      await provisioner.provision(task, false);
+      const wtDir = path.join(task.workspacePath, 'PR001_app-repo');
+
+      // Advance task branch
+      fs.writeFileSync(path.join(wtDir, 'src', 'feature.ts'), 'export const feature = true;\n');
+      execFileSync('git', ['add', '.'], { cwd: wtDir, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'feat: add feature'], { cwd: wtDir, stdio: 'ignore' });
+
+      const prService = new PullRequestService(git, async ({ baseBranch, headBranch }) => {
+        assert.equal(baseBranch, 'development');
+        assert.equal(headBranch, 'task/PR001');
+        return 'https://github.com/example/app-repo/pull/42';
+      });
+
+      const res = await prService.raisePullRequests(task);
+      assert.equal(res.ok, true);
+      assert.deepEqual(res.prUrls, ['https://github.com/example/app-repo/pull/42']);
+      assert.deepEqual(res.pushedRepos, ['app-repo']);
+      assert.equal(res.conflicts.length, 0);
+
+      await provisioner.cleanupWorkspace(task);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('detects merge conflicts and dirty working trees before raising a PR', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-tm-pr-conflict-'));
+    try {
+      const bareRemote = path.join(tmpRoot, 'remote.git');
+      const repoPath = path.join(tmpRoot, 'app-repo');
+      const workspacesRoot = path.join(tmpRoot, 'workspaces');
+
+      execFileSync('git', ['init', '--bare', '-b', 'development', bareRemote], { stdio: 'ignore' });
+      initTempRepo(repoPath, 'development');
+      execFileSync('git', ['remote', 'add', 'origin', bareRemote], { cwd: repoPath, stdio: 'ignore' });
+      execFileSync('git', ['push', '-u', 'origin', 'development'], { cwd: repoPath, stdio: 'ignore' });
+
+      const git = new GitWorktreeService();
+      const provisioner = new WorkspaceProvisioner(git);
+      const paths = provisioner.computeWorkspacePaths(workspacesRoot, 'CNF01', 'Conflict flow');
+      const task: Task = {
+        id: 't-pr-2',
+        code: 'CNF01',
+        title: 'Conflict flow',
+        description: 'Test conflicts',
+        priority: 'P1',
+        checked: false,
+        stage: 'under_completion',
+        repos: [
+          {
+            repoId: 'r-cnf',
+            name: 'app-repo',
+            localPath: repoPath,
+            baseBranch: 'development',
+            remoteName: 'origin',
+          },
+        ],
+        workspacePath: paths.workspacePath,
+        workspaceFile: paths.workspaceFile,
+        branchName: 'task/CNF01',
+        attachments: [],
+        prUrls: [],
+        progressPercent: 75,
+        statusSummary: 'Coding complete',
+        blockers: [],
+        archived: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      await provisioner.provision(task, false);
+      const wtDir = path.join(task.workspacePath, 'CNF01_app-repo');
+
+      const prService = new PullRequestService(git, async () => 'https://github.com/example/app-repo/pull/99');
+
+      // 1. Dirty working tree should fail safely
+      fs.writeFileSync(path.join(wtDir, 'src', 'index.ts'), 'export const hello = "dirty";\n');
+      const dirtyRes = await prService.raisePullRequests(task);
+      assert.equal(dirtyRes.ok, false);
+      assert.match(dirtyRes.error || '', /Uncommitted changes/);
+
+      // 2. Commit conflicting change on task branch and on development
+      execFileSync('git', ['add', '.'], { cwd: wtDir, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'task edit'], { cwd: wtDir, stdio: 'ignore' });
+
+      fs.writeFileSync(path.join(repoPath, 'src', 'index.ts'), 'export const hello = "upstream";\n');
+      execFileSync('git', ['add', '.'], { cwd: repoPath, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'upstream edit'], { cwd: repoPath, stdio: 'ignore' });
+      execFileSync('git', ['push', 'origin', 'development'], { cwd: repoPath, stdio: 'ignore' });
+
+      const conflictRes = await prService.raisePullRequests(task);
+      assert.equal(conflictRes.ok, false);
+      assert.equal(conflictRes.conflicts.length, 1);
+      assert.deepEqual(conflictRes.conflicts[0].files, ['src/index.ts']);
+      assert.ok(fs.existsSync(path.join(task.workspacePath, 'workdoc', 'inbox', 'notes.md')));
+      assert.match(conflictRes.agentPrompt || '', /src\/index\.ts/);
+
+      await provisioner.cleanupWorkspace(task);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

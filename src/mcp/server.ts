@@ -334,7 +334,8 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'sync_task_status',
-    description: 'Atomically update workdoc/status.json and mirror the task update to Firestore.',
+    description:
+      'Atomically update workdoc/status.json and mirror the task update to Firestore. Always call this with stage "pr_created" and prUrls whenever raising a pull request (including manual PR requests), and "under_completion" once coding is done.',
     inputSchema: {
       type: 'object',
       properties: {

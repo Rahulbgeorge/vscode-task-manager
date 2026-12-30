@@ -23,13 +23,52 @@ export class GitWorktreeService {
     return stdout.trim();
   }
 
-  private async refExists(cwd: string, ref: string): Promise<boolean> {
+  public async refExists(cwd: string, ref: string): Promise<boolean> {
     try {
       await this.runGit(cwd, ['rev-parse', '--verify', ref], 5_000);
       return true;
     } catch {
       return false;
     }
+  }
+
+  public async hasUncommittedChanges(cwd: string): Promise<boolean> {
+    const out = await this.runGit(cwd, ['status', '--porcelain'], 10_000);
+    return out.length > 0;
+  }
+
+  public async fetchBranch(cwd: string, remoteName: string, branch: string): Promise<void> {
+    await this.runGit(cwd, ['fetch', remoteName, branch], 30_000);
+  }
+
+  public async getConflictedFiles(cwd: string): Promise<string[]> {
+    try {
+      const out = await this.runGit(cwd, ['diff', '--name-only', '--diff-filter=U'], 10_000);
+      return out
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  public async mergeBranch(
+    cwd: string,
+    targetRef: string
+  ): Promise<{ ok: boolean; conflicts: string[]; output: string }> {
+    try {
+      const output = await this.runGit(cwd, ['merge', '--no-edit', targetRef], 30_000);
+      return { ok: true, conflicts: [], output };
+    } catch (err) {
+      const conflicts = await this.getConflictedFiles(cwd);
+      const message = err instanceof Error ? err.message : String(err);
+      return { ok: false, conflicts, output: message };
+    }
+  }
+
+  public async pushBranch(cwd: string, remoteName: string, branchName: string): Promise<void> {
+    await this.runGit(cwd, ['push', '-u', remoteName, branchName], 60_000);
   }
 
   public async ensureGitRepo(repoPath: string): Promise<void> {

@@ -11,6 +11,7 @@ import {
   Folder,
   FolderGit2,
   FolderOpen,
+  GitPullRequest,
   Layers,
   Loader2,
   Maximize2,
@@ -72,6 +73,7 @@ export const App: React.FC = () => {
   const [showArchived, setShowArchived] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [executingIds, setExecutingIds] = useState<Set<string>>(new Set());
+  const [raisingPrIds, setRaisingPrIds] = useState<Set<string>>(new Set());
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createSubmitting, setCreateSubmitting] = useState(false);
@@ -210,6 +212,24 @@ export const App: React.FC = () => {
         else if (!ok && error) pushToast('error', error);
       });
       postMessage({ type: 'executeTask', requestId, taskId, withCli });
+    },
+    [pushToast]
+  );
+
+  const handleRaisePullRequest = useCallback(
+    (taskId: string) => {
+      const requestId = nextRequestId('pr');
+      setRaisingPrIds((prev) => new Set(prev).add(taskId));
+      pendingActions.current.set(requestId, (ok, error, message) => {
+        setRaisingPrIds((prev) => {
+          const next = new Set(prev);
+          next.delete(taskId);
+          return next;
+        });
+        if (ok && message) pushToast('info', message);
+        else if (!ok && error) pushToast('error', error);
+      });
+      postMessage({ type: 'raisePullRequest', requestId, taskId });
     },
     [pushToast]
   );
@@ -427,9 +447,9 @@ export const App: React.FC = () => {
             { key: 'all' as const, label: 'Total', value: counts.total, color: '#e5e7eb' },
             { key: 'draft' as const, label: 'Drafts', value: counts.draft, color: '#fbbf24' },
             { key: 'in_progress' as const, label: 'In Progress', value: counts.in_progress, color: '#38bdf8' },
-            { key: 'under_completion' as const, label: 'Under Completion', value: counts.under_completion, color: '#f59e0b' },
-            { key: 'completed' as const, label: 'Completed', value: counts.completed, color: '#34d399' },
+            { key: 'under_completion' as const, label: 'Completed Coding', value: counts.under_completion, color: '#f59e0b' },
             { key: 'pr_created' as const, label: 'PR Created', value: counts.pr_created, color: '#a78bfa' },
+            { key: 'completed' as const, label: 'Completed', value: counts.completed, color: '#34d399' },
             { key: 'in_production' as const, label: 'In Production', value: counts.in_production, color: '#10b981' },
             { key: 'blocked' as const, label: 'Blocked', value: counts.blocked, color: '#f87171' },
           ].map((card) => {
@@ -744,6 +764,35 @@ export const App: React.FC = () => {
                       </button>
                     ) : (
                       <>
+                        {task.stage === 'under_completion' && (
+                          <button
+                            type="button"
+                            disabled={raisingPrIds.has(task.id)}
+                            onClick={() => handleRaisePullRequest(task.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-60 transition-colors"
+                            title="Pull latest base branch, check conflicts, push, and raise PR"
+                          >
+                            {raisingPrIds.has(task.id) ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <GitPullRequest className="w-3 h-3" />
+                            )}
+                            {isSidebar ? 'PR' : 'Raise PR'}
+                          </button>
+                        )}
+
+                        {task.stage === 'pr_created' && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateTask({ id: task.id, stage: 'completed', checked: true })}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                            title="Mark task as completed"
+                          >
+                            <Check className="w-3 h-3" />
+                            {isSidebar ? 'Done' : 'Complete'}
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => handleLaunchTask(task.id, false)}
@@ -819,8 +868,10 @@ export const App: React.FC = () => {
           task={detailTask}
           settings={snapshot.settings}
           executing={executingIds.has(detailTask.id)}
+          raisingPr={raisingPrIds.has(detailTask.id)}
           onUpdate={handleUpdateTask}
           onExecute={handleExecuteTask}
+          onRaisePr={handleRaisePullRequest}
           onLaunch={handleLaunchTask}
           onOpenWorkdocFile={handleOpenWorkdocFile}
           onOpenWorkdocFolder={handleOpenWorkdocFolder}

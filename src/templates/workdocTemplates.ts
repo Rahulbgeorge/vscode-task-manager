@@ -73,11 +73,16 @@ The main **AI Task Manager** extension (Antigravity IDE / VS Code / Cursor) watc
 4. **Log progress**: Append completed milestones, modified files, and test results to \`workdoc/PROGRESS.md\`.
 5. **Update status at every milestone**: Keep \`workdoc/status.json\` valid JSON at all times.
 6. **When blocked**: Set \`stage\` to \`"blocked"\` and explain why in the \`blockers\` array.
-7. **When finishing**:
-   - Moving into final verification/testing/review -> \`stage: "under_completion"\`, \`under_completion: true\`
-   - Implementation complete -> \`stage: "completed"\`, \`is_completed: true\`
-   - Pull request opened -> \`stage: "pr_created"\`, \`is_pr_created: true\`, add link(s) to \`prUrls\`
-   - Deployed to production -> \`stage: "in_production"\`, \`in_production: true\`
+7. **When finishing coding & raising a PR**:
+   - Coding complete (ready for PR or manual completion) -> \`stage: "under_completion"\`, \`under_completion: true\`, \`is_completed: false\`
+   - **Whenever raising a pull request** (either via UI or **when manually asked by the user**):
+     1. Take a fresh pull from the repo base branch (e.g. \`development\`) and merge it into \`${task.branchName}\`.
+     2. Check for and resolve any merge conflicts, then verify tests/build.
+     3. Push \`${task.branchName}\` to remote.
+     4. Raise the pull request.
+     5. **Always update \`workdoc/status.json\`**: set \`stage: "pr_created"\`, \`is_pr_created: true\`, \`is_completed: false\`, and add the PR link(s) to \`prUrls\`.
+   - User marks task completed (from either \`under_completion\` or \`pr_created\`) -> \`stage: "completed"\`, \`is_completed: true\`
+   - Deployed to production -> \`stage: "in_production"\`, \`in_production: true\`, \`is_completed: true\`, \`is_pr_created: true\`
 
 ## \`workdoc/status.json\` Schema
 Allowed values for \`stage\`:
@@ -138,7 +143,7 @@ Before starting work, read:
 - \`workdoc/TASK.md\` — task details, repos, and attached \`@\` context
 - \`workdoc/AGENT_PROMPT.md\` — exact instructions for updating \`workdoc/status.json\`, \`workdoc/PLAN.md\`, and \`workdoc/PROGRESS.md\`
 
-Always update \`workdoc/status.json\` when starting work, making major progress, encountering blockers, entering final verification (\`under_completion\`), completing implementation (\`completed\`), opening PRs (\`pr_created\`), or deploying to production (\`in_production\`).
+Always update \`workdoc/status.json\` when starting work (\`in_progress\`), making major progress, encountering blockers (\`blocked\`), finishing coding (\`under_completion\`), opening PRs (\`pr_created\` with \`prUrls\` — including whenever the user manually asks for a PR), completing the task (\`completed\`), or deploying to production (\`in_production\`).
 Work only inside the \`${task.code}_<repo_name>/\` worktree directories on branch \`${task.branchName}\`.
 `;
 }
@@ -151,7 +156,7 @@ Before starting work, read:
 - \`workdoc/TASK.md\` — task details, repos, and attached context
 - \`workdoc/AGENT_PROMPT.md\` — exact instructions for updating \`workdoc/status.json\`, \`workdoc/PLAN.md\`, and \`workdoc/PROGRESS.md\`
 
-Always update \`workdoc/status.json\` when starting work, making major progress, encountering blockers, finishing implementation, opening PRs, or deploying to production.
+Always update \`workdoc/status.json\` when starting work, making major progress, encountering blockers, finishing coding (\`under_completion\`), opening PRs (\`pr_created\` with \`prUrls\` — including whenever the user manually asks for a PR), completing the task (\`completed\`), or deploying to production (\`in_production\`).
 `;
 }
 
@@ -166,7 +171,7 @@ This workspace is managed by **AI Task Manager** for task **${task.code}: ${task
 
 1. Read \`workdoc/TASK.md\` and \`workdoc/AGENT_PROMPT.md\` before making changes.
 2. Record plans in \`workdoc/PLAN.md\` and completed work in \`workdoc/PROGRESS.md\`.
-3. Update \`workdoc/status.json\` at every milestone (\`in_progress\`, \`under_completion\`, \`completed\`, \`pr_created\`, \`in_production\`, or \`blocked\`).
+3. Update \`workdoc/status.json\` at every milestone (\`in_progress\`, \`under_completion\` when coding is complete, \`pr_created\` with \`prUrls\` whenever a PR is raised including manual PR requests, \`completed\`, \`in_production\`, or \`blocked\`).
 4. Work only inside the \`${task.code}_<repo_name>/\` worktree directories on branch \`${task.branchName}\`.
 `;
 }

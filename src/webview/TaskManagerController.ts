@@ -7,6 +7,7 @@ import { ContextIndexer } from '../services/ContextIndexer';
 import { FirebaseSyncService } from '../services/FirebaseSyncService';
 import { GitWorktreeService } from '../services/GitWorktreeService';
 import { LauncherService } from '../services/LauncherService';
+import { PullRequestService } from '../services/PullRequestService';
 import { RepoDiscoveryService } from '../services/RepoDiscoveryService';
 import { StatusWatcher } from '../services/StatusWatcher';
 import { WorkspaceProvisioner } from '../services/WorkspaceProvisioner';
@@ -38,6 +39,7 @@ export class TaskManagerController implements vscode.Disposable {
   private readonly discovery = new RepoDiscoveryService();
   private readonly indexer = new ContextIndexer();
   private readonly gitService = new GitWorktreeService();
+  private readonly prService = new PullRequestService(this.gitService);
   private readonly provisioner = new WorkspaceProvisioner(this.gitService);
   private readonly launcher = new LauncherService();
   private readonly watcher: StatusWatcher;
@@ -276,7 +278,7 @@ export class TaskManagerController implements vscode.Disposable {
 
   private updateStatusBar(): void {
     const active = this.store.getTasks().filter((t) => !t.archived);
-    const done = active.filter((t) => t.checked || t.stage === 'completed' || t.stage === 'pr_created' || t.stage === 'in_production').length;
+    const done = active.filter((t) => t.checked || t.stage === 'completed' || t.stage === 'in_production').length;
     const drafts = active.filter((t) => t.isDraft).length;
     const blocked = active.filter((t) => t.stage === 'blocked' || Boolean(t.syncError)).length;
     const draftSuffix = drafts > 0 ? ` · ${drafts} draft` : '';
@@ -388,6 +390,11 @@ export class TaskManagerController implements vscode.Disposable {
 
       case 'executeTask': {
         await this.handleExecuteTask(webview, msg.requestId, msg.taskId, Boolean(msg.withCli));
+        return;
+      }
+
+      case 'raisePullRequest': {
+        await this.handleRaisePullRequest(webview, msg.requestId, msg.taskId);
         return;
       }
 
@@ -787,6 +794,105 @@ export class TaskManagerController implements vscode.Disposable {
         requestId,
         ok: true,
         message: `Executed ${taskCopy.code} with ${taskCopy.repos.length} repo worktree${taskCopy.repos.length === 1 ? '' : 's'}.${launchMsg}`,
+      });
+    } catch (err) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private async handleRaisePullRequest(
+    webview: vscode.Webview,
+    requestId: string,
+    taskId: string
+  ): Promise<void> {
+    const task = this.store.getTaskById(taskId);
+    if (!task) {
+      this.post(webview, { type: 'actionResult', requestId, ok: false, error: 'Task not found.' });
+      return;
+    }
+    if (task.isDraft) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: false,
+        error: `Draft ${task.code} has no workspace yet. Execute the task first.`,
+      });
+      return;
+    }
+
+    try {
+      const result = await this.prService.raisePullRequests(task);
+      for (const warn of result.warnings) {
+        this.post(webview, { type: 'toast', level: 'warning', message: `${task.code}: ${warn}` });
+      }
+
+      if (!result.ok) {
+        if (result.agentPrompt) {
+          try {
+            await vscode.env.clipboard.writeText(result.agentPrompt);
+          } catch {
+            // ignore clipboard failure
+          }
+        }
+        this.post(webview, {
+          type: 'actionResult',
+          requestId,
+          ok: false,
+          error: result.error || 'Failed to raise pull request.',
+        });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const summary = result.summary || `Pull request raised for ${task.code}.`;
+      const updated = this.store.updateTask(taskId, (t) => ({
+        ...t,
+        stage: t.stage === 'in_production' ? 'in_production' : 'pr_created',
+        checked: t.stage === 'in_production',
+        progressPercent: t.stage === 'in_production' ? 100 : defaultProgressForStage('pr_created'),
+        prUrls: result.prUrls,
+        blockers: [],
+        statusSummary: summary,
+        syncError: undefined,
+        updatedAt: now,
+      }));
+
+      if (updated) {
+        this.watcher.ignoreBriefly(updated.id);
+        try {
+          this.provisioner.writeStatusFile(updated.workspacePath, buildStatusFromTask(updated, 'task-manager'));
+        } catch {
+          // ignore if workspace was moved/deleted
+        }
+
+        try {
+          const progressPath = path.join(updated.workspacePath, 'workdoc', 'PROGRESS.md');
+          if (fs.existsSync(progressPath)) {
+            const urlLines = result.prUrls.map((u) => `  - ${u}`).join('\n');
+            fs.appendFileSync(
+              progressPath,
+              `\n## ${now.slice(0, 10)}\n- Raised pull request(s) via AI Task Manager:\n${urlLines}\n`,
+              'utf8'
+            );
+          }
+        } catch {
+          // ignore progress log write failure
+        }
+
+        void this.firebaseSync.syncTask(updated, true);
+      }
+
+      const firstUrl = result.prUrls[result.prUrls.length - 1];
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: true,
+        message: `PR raised for ${task.code}${firstUrl ? `: ${firstUrl}` : ''}. Status updated to PR Created.`,
       });
     } catch (err) {
       this.post(webview, {

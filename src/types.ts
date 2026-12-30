@@ -308,6 +308,7 @@ export type ClientMessage =
   | { type: 'createTask'; requestId: string; payload: CreateTaskPayload }
   | { type: 'createDraft'; requestId: string; payload: CreateTaskPayload }
   | { type: 'executeTask'; requestId: string; taskId: string; withCli?: boolean }
+  | { type: 'raisePullRequest'; requestId: string; taskId: string }
   | { type: 'updateTask'; requestId: string; payload: UpdateTaskPayload }
   | { type: 'deleteTask'; requestId: string; taskId: string; removeWorktrees: boolean }
   | { type: 'launchTask'; requestId: string; taskId: string; withCli: boolean }
