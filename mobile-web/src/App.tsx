@@ -58,6 +58,26 @@ interface PlanExecutionState {
   source: 'phone' | 'local';
 }
 
+interface WorkspaceGroupRepo {
+  id: string;
+  name: string;
+  baseBranch: string;
+  remoteName?: string;
+  localPath?: string;
+}
+
+interface SyncedWorkspaceGroup {
+  id: string;
+  name: string;
+  description?: string;
+  repoIds: string[];
+  repoNames: string[];
+  repos: WorkspaceGroupRepo[];
+  createdAt: string;
+  updatedAt: string;
+  lastSyncedAt: string;
+}
+
 interface SyncedTask {
   code: string;
   title: string;
@@ -69,6 +89,8 @@ interface SyncedTask {
   statusSummary: string;
   repoNames: string[];
   branchName: string;
+  projectId?: string;
+  workspaceGroupName?: string;
   prUrls: string[];
   blockers: string[];
   waitingForReply: boolean;
@@ -143,7 +165,8 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [tasks, setTasks] = useState<SyncedTask[]>([]);
-  const [filter, setFilter] = useState<'all' | 'reply' | 'blocked' | 'done'>('all');
+  const [workspaceGroups, setWorkspaceGroups] = useState<SyncedWorkspaceGroup[]>([]);
+  const [filter, setFilter] = useState<'all' | 'reply' | 'blocked' | 'done' | 'workspaces'>('all');
   const [selectedCode, setSelectedCode] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('task');
@@ -175,7 +198,16 @@ export function App() {
         });
       setTasks(items);
     });
-    return unsub;
+    const unsubWg = onSnapshot(collection(db, 'workspaceGroups'), (snap) => {
+      const groups = snap.docs
+        .map((d) => d.data() as SyncedWorkspaceGroup)
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setWorkspaceGroups(groups);
+    });
+    return () => {
+      unsub();
+      unsubWg();
+    };
   }, [user]);
 
   const filteredTasks = useMemo(() => {
@@ -286,6 +318,7 @@ export function App() {
           ['reply', `Needs Reply${waitingCount ? ` (${waitingCount})` : ''}`],
           ['blocked', 'Blocked'],
           ['done', 'Done'],
+          ['workspaces', `Workspaces${workspaceGroups.length ? ` (${workspaceGroups.length})` : ''}`],
         ] as const).map(([key, label]) => (
           <button
             key={key}
@@ -302,7 +335,46 @@ export function App() {
       </div>
 
       <main className="px-4 space-y-3">
-        {filteredTasks.length === 0 ? (
+        {filter === 'workspaces' ? (
+          workspaceGroups.length === 0 ? (
+            <div className="text-center py-12 text-sm text-slate-500">
+              No workspace groups synced yet. Create one in the desktop extension under Workspaces.
+            </div>
+          ) : (
+            workspaceGroups.map((group) => (
+              <div
+                key={group.id}
+                className="rounded-2xl p-4 border bg-slate-900/70 border-slate-800 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-sm text-slate-100">{group.name}</div>
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300">
+                    {group.repoIds.length} repo{group.repoIds.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                {group.description && (
+                  <p className="text-xs text-slate-400">{group.description}</p>
+                )}
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {(group.repos && group.repos.length > 0
+                    ? group.repos
+                    : group.repoNames.map((n) => ({ id: n, name: n, baseBranch: 'development' }))
+                  ).map((repo) => (
+                    <span
+                      key={repo.id}
+                      className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-300"
+                    >
+                      @{repo.name}
+                      {repo.baseBranch ? (
+                        <span className="text-slate-400 ml-1">({repo.baseBranch})</span>
+                      ) : null}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))
+          )
+        ) : filteredTasks.length === 0 ? (
           <div className="text-center py-12 text-sm text-slate-500">No tasks match this filter yet.</div>
         ) : (
           filteredTasks.map((task) => (
@@ -319,11 +391,16 @@ export function App() {
               }`}
             >
               <div className="flex items-center justify-between gap-2 mb-1.5">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-mono text-xs font-bold text-sky-400">{task.code}</span>
                   <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
                     {task.priority}
                   </span>
+                  {task.workspaceGroupName && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300">
+                      {task.workspaceGroupName}
+                    </span>
+                  )}
                   {task.waitingForReply && (
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-medium">
                       Needs Reply

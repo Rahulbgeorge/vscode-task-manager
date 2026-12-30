@@ -1,12 +1,16 @@
 import * as crypto from 'crypto';
 import type {
   AgentQuestion,
+  DiscoveredRepo,
   PlanExecutionState,
+  Project,
   QuestionOption,
   QuestionResponse,
   QuestionType,
   SyncedTask,
+  SyncedWorkspaceGroup,
   Task,
+  WorkspaceGroupRepo,
 } from '../types';
 
 const MAX_DESCRIPTION_LEN = 2000;
@@ -94,6 +98,7 @@ export function sanitizeTaskForSync(
     planContent?: string;
     planUpdatedAt?: string;
     planExecution?: PlanExecutionState;
+    workspaceGroupName?: string;
   }
 ): SyncedTask {
   const now = new Date().toISOString();
@@ -108,6 +113,8 @@ export function sanitizeTaskForSync(
     statusSummary: truncateSafe(task.statusSummary || '', 500),
     repoNames: task.repos.map((r) => r.name),
     branchName: task.branchName,
+    ...(task.projectId ? { projectId: task.projectId } : {}),
+    ...(extra?.workspaceGroupName ? { workspaceGroupName: truncateSafe(extra.workspaceGroupName, 120) } : {}),
     prUrls: task.prUrls,
     blockers: task.blockers.map((b) => truncateSafe(b, 500)),
     waitingForReply: extra?.waitingForReply ?? false,
@@ -122,6 +129,51 @@ export function sanitizeTaskForSync(
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     lastSyncedAt: now,
+  };
+}
+
+export function sanitizeWorkspaceGroupForSync(
+  project: Project,
+  discoveredRepos: DiscoveredRepo[],
+  branchOverrides: Record<string, string> = {}
+): SyncedWorkspaceGroup {
+  const repoById = new Map(discoveredRepos.map((r) => [r.id, r]));
+  const repos: WorkspaceGroupRepo[] = [];
+  const repoNames: string[] = [];
+
+  for (const repoId of project.repoIds) {
+    const found = repoById.get(repoId);
+    if (found) {
+      const effectiveBranch = branchOverrides[found.id] || found.baseBranch;
+      repos.push({
+        id: found.id,
+        name: found.name,
+        baseBranch: effectiveBranch,
+        ...(found.remoteName ? { remoteName: found.remoteName } : {}),
+        localPath: found.localPath,
+      });
+      repoNames.push(found.name);
+    } else {
+      const fallbackName = repoId.split(/[/\\]/).filter(Boolean).pop() || repoId;
+      repos.push({
+        id: repoId,
+        name: fallbackName,
+        baseBranch: branchOverrides[repoId] || 'development',
+      });
+      repoNames.push(fallbackName);
+    }
+  }
+
+  return {
+    id: project.id,
+    name: truncateSafe(project.name, 120),
+    ...(project.description?.trim() ? { description: truncateSafe(project.description, 500) } : {}),
+    repoIds: [...project.repoIds],
+    repoNames,
+    repos,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    lastSyncedAt: new Date().toISOString(),
   };
 }
 

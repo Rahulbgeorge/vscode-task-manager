@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import test from 'node:test';
-import type { Task } from '../src/types';
+import type { DiscoveredRepo, Project, Task } from '../src/types';
 import {
   materializeResponseAttachments,
   saveAttachmentsToInbox,
@@ -17,6 +17,7 @@ import {
   encodeFirestoreFields,
   normalizeQuestionOptions,
   sanitizeTaskForSync,
+  sanitizeWorkspaceGroupForSync,
 } from '../src/utils/replyUtils';
 
 test('buildAgentQuestion normalizes options and taskCode', () => {
@@ -172,4 +173,83 @@ test('buildLocalReply marks source as local', () => {
   assert.equal(reply.answeredByDeviceId, 'local-system');
   assert.equal(reply.approved, true);
   assert.equal(reply.text, 'Yes, proceed');
+});
+
+test('sanitizeWorkspaceGroupForSync maps discovered repos, overrides, and missing repos', () => {
+  const group: Project = {
+    id: 'wg-1',
+    name: 'Fullstack App',
+    description: 'Frontend and backend services',
+    repoIds: ['r-fe', 'r-be', '/Users/dev/legacy-lib'],
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T01:00:00.000Z',
+  };
+  const discovered: DiscoveredRepo[] = [
+    {
+      id: 'r-fe',
+      name: 'web-frontend',
+      localPath: '/Users/dev/web-frontend',
+      rootSpace: '/Users/dev',
+      relativeGroup: '',
+      baseBranch: 'main',
+      remoteName: 'origin',
+      isWorktree: false,
+      lastScannedAt: '2026-12-30T00:00:00.000Z',
+    },
+    {
+      id: 'r-be',
+      name: 'api-backend',
+      localPath: '/Users/dev/api-backend',
+      rootSpace: '/Users/dev',
+      relativeGroup: '',
+      baseBranch: 'development',
+      remoteName: 'origin',
+      isWorktree: false,
+      lastScannedAt: '2026-12-30T00:00:00.000Z',
+    },
+  ];
+
+  const synced = sanitizeWorkspaceGroupForSync(group, discovered, { 'r-fe': 'release' });
+  assert.equal(synced.id, 'wg-1');
+  assert.equal(synced.name, 'Fullstack App');
+  assert.equal(synced.description, 'Frontend and backend services');
+  assert.deepEqual(synced.repoNames, ['web-frontend', 'api-backend', 'legacy-lib']);
+  assert.equal(synced.repos.length, 3);
+  assert.equal(synced.repos[0].baseBranch, 'release');
+  assert.equal(synced.repos[1].baseBranch, 'development');
+  assert.equal(synced.repos[2].name, 'legacy-lib');
+  assert.equal(synced.repos[2].localPath, undefined);
+});
+
+test('sanitizeTaskForSync includes projectId and workspaceGroupName when provided', () => {
+  const task: Task = {
+    id: 't2',
+    code: 'WOR02',
+    title: 'Workspace groups',
+    description: 'Group repos together',
+    priority: 'P2',
+    checked: false,
+    stage: 'in_progress',
+    projectId: 'wg-1',
+    repos: [
+      { repoId: 'r-fe', name: 'web-frontend', localPath: '/p/fe', baseBranch: 'main', remoteName: 'origin' },
+      { repoId: 'r-be', name: 'api-backend', localPath: '/p/be', baseBranch: 'development', remoteName: 'origin' },
+    ],
+    workspacePath: '/w/WOR02',
+    workspaceFile: '/w/WOR02/WOR02.code-workspace',
+    branchName: 'task/WOR02',
+    attachments: [],
+    prUrls: [],
+    progressPercent: 50,
+    statusSummary: 'Working',
+    blockers: [],
+    archived: false,
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+
+  const synced = sanitizeTaskForSync(task, { workspaceGroupName: 'Fullstack App' });
+  assert.equal(synced.projectId, 'wg-1');
+  assert.equal(synced.workspaceGroupName, 'Fullstack App');
+  assert.deepEqual(synced.repoNames, ['web-frontend', 'api-backend']);
 });

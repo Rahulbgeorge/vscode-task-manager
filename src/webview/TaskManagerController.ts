@@ -75,6 +75,9 @@ export class TaskManagerController implements vscode.Disposable {
 
     this.firebaseSync = new FirebaseSyncService({
       getTasks: () => this.store.getTasks(),
+      getProjects: () => this.store.getProjects(),
+      getRepos: () => this.store.getRepos(),
+      getBranchOverrides: () => this.store.getBranchOverrides(),
       getSettings: () => this.getSettings().firebase,
       onPhoneReplyReceived: (task, question) => {
         vscode.window.showInformationMessage(
@@ -552,26 +555,30 @@ export class TaskManagerController implements vscode.Disposable {
       case 'saveProject': {
         const name = msg.project.name.trim();
         if (!name) {
-          this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Project name is required.' });
+          this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Workspace group name is required.' });
           return;
         }
         const now = new Date().toISOString();
         const existing = msg.project.id ? this.store.getProjects().find((p) => p.id === msg.project.id) : undefined;
+        const description = msg.project.description?.trim();
         const project: Project = {
           id: existing?.id || crypto.randomUUID(),
           name,
+          ...(description ? { description } : {}),
           repoIds: Array.from(new Set(msg.project.repoIds)),
           createdAt: existing?.createdAt || now,
           updatedAt: now,
         };
         this.store.saveProject(project);
-        this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: `Saved project "${project.name}".` });
+        void this.firebaseSync.syncWorkspaceGroup(project);
+        this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: `Saved workspace group "${project.name}".` });
         return;
       }
 
       case 'deleteProject': {
         this.store.deleteProject(msg.projectId);
-        this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: 'Project deleted.' });
+        void this.firebaseSync.deleteWorkspaceGroup(msg.projectId);
+        this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: 'Workspace group deleted.' });
         return;
       }
     }
