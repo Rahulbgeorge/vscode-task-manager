@@ -470,7 +470,7 @@ describe('PullRequestService', () => {
     }
   });
 
-  it('detects merge conflicts and dirty working trees before raising a PR', async () => {
+  it('auto-commits dirty working trees and detects merge conflicts before raising a PR', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-tm-pr-conflict-'));
     try {
       const bareRemote = path.join(tmpRoot, 'remote.git');
@@ -520,23 +520,17 @@ describe('PullRequestService', () => {
 
       const prService = new PullRequestService(git, async () => 'https://github.com/example/app-repo/pull/99');
 
-      // 1. Dirty working tree should fail safely
-      fs.writeFileSync(path.join(wtDir, 'src', 'index.ts'), 'export const hello = "dirty";\n');
-      const dirtyRes = await prService.raisePullRequests(task);
-      assert.equal(dirtyRes.ok, false);
-      assert.match(dirtyRes.error || '', /Uncommitted changes/);
-
-      // 2. Commit conflicting change on task branch and on development
-      execFileSync('git', ['add', '.'], { cwd: wtDir, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'task edit'], { cwd: wtDir, stdio: 'ignore' });
-
+      // 1. Upstream makes a conflicting edit on development
       fs.writeFileSync(path.join(repoPath, 'src', 'index.ts'), 'export const hello = "upstream";\n');
       execFileSync('git', ['add', '.'], { cwd: repoPath, stdio: 'ignore' });
       execFileSync('git', ['commit', '-m', 'upstream edit'], { cwd: repoPath, stdio: 'ignore' });
       execFileSync('git', ['push', 'origin', 'development'], { cwd: repoPath, stdio: 'ignore' });
 
+      // 2. Leave uncommitted conflicting changes in worktree — raisePullRequests should auto-commit them first
+      fs.writeFileSync(path.join(wtDir, 'src', 'index.ts'), 'export const hello = "dirty";\n');
       const conflictRes = await prService.raisePullRequests(task);
       assert.equal(conflictRes.ok, false);
+      assert.deepEqual(conflictRes.committedRepos, ['app-repo']);
       assert.equal(conflictRes.conflicts.length, 1);
       assert.deepEqual(conflictRes.conflicts[0].files, ['src/index.ts']);
       assert.ok(fs.existsSync(path.join(task.workspacePath, 'workdoc', 'inbox', 'notes.md')));

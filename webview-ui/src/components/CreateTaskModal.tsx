@@ -18,6 +18,7 @@ import type {
   ContextAttachment,
   CreateTaskPayload,
   DiscoveredRepo,
+  EditorInfo,
   ExtensionSettings,
   MentionItem,
   Priority,
@@ -40,6 +41,7 @@ interface CreateTaskModalProps {
   projects: Project[];
   branchOverrides: RepoBranchOverride;
   settings: ExtensionSettings;
+  effectiveEditor?: EditorInfo;
   submitting: boolean;
   error?: string;
   onSearchMentions: (query: string) => Promise<MentionItem[]>;
@@ -56,6 +58,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   projects,
   branchOverrides,
   settings,
+  effectiveEditor,
   submitting,
   error,
   onSearchMentions,
@@ -770,7 +773,12 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
               className="rounded accent-blue-500"
             />
             <span>
-              Launch workspace in <strong>{settings.editor}</strong>
+              Launch workspace in{' '}
+              <strong>
+                {effectiveEditor
+                  ? `${effectiveEditor.label}${effectiveEditor.source === 'auto' ? ' (auto)' : ''}`
+                  : settings.editor}
+              </strong>
               {settings.launchCommand ? (
                 <>
                   {' '}

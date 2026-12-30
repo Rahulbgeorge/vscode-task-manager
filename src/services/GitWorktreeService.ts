@@ -71,6 +71,14 @@ export class GitWorktreeService {
     await this.runGit(cwd, ['push', '-u', remoteName, branchName], 60_000);
   }
 
+  public async commitAllChanges(cwd: string, message: string): Promise<boolean> {
+    const dirty = await this.hasUncommittedChanges(cwd);
+    if (!dirty) return false;
+    await this.runGit(cwd, ['add', '-A'], 15_000);
+    await this.runGit(cwd, await this.getCommitArgs(cwd, message), 20_000);
+    return true;
+  }
+
   public async ensureGitRepo(repoPath: string): Promise<void> {
     if (!fs.existsSync(repoPath)) {
       throw new Error(`Repository path does not exist: ${repoPath}`);

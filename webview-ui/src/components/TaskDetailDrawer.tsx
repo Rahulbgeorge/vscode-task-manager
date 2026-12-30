@@ -23,6 +23,8 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  EditorChoice,
+  EditorInfo,
   ExtensionSettings,
   LifecycleStage,
   Priority,
@@ -35,12 +37,13 @@ import { LIFECYCLE_STAGES, PIPELINE_STAGES, PRIORITY_LABELS, STAGE_LABELS } from
 interface TaskDetailDrawerProps {
   task: Task;
   settings: ExtensionSettings;
+  effectiveEditor?: EditorInfo;
   executing?: boolean;
   raisingPr?: boolean;
   onUpdate: (payload: UpdateTaskPayload) => void;
-  onExecute: (taskId: string, withCli: boolean) => void;
+  onExecute: (taskId: string, withCli: boolean, editorOverride?: EditorChoice) => void;
   onRaisePr: (taskId: string) => void;
-  onLaunch: (taskId: string, withCli: boolean) => void;
+  onLaunch: (taskId: string, withCli: boolean, editorOverride?: EditorChoice) => void;
   onOpenWorkdocFile: (taskId: string, file: WorkdocFileKey) => void;
   onOpenWorkdocFolder: (taskId: string) => void;
   onCopyPrompt: (taskId: string) => void;
@@ -66,6 +69,7 @@ const WORKDOC_FILES: Array<{ key: WorkdocFileKey; label: string; desc: string }>
 export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   task,
   settings,
+  effectiveEditor,
   executing = false,
   raisingPr = false,
   onUpdate,
@@ -79,6 +83,9 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   onDelete,
   onClose,
 }) => {
+  const effectiveLabel = effectiveEditor?.label || settings.editor;
+  const effectiveId = effectiveEditor?.id || settings.editor;
+  const cliLabel = settings.launchCommand === 'claude' ? 'Claude Code' : settings.launchCommand;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [removeWorktrees, setRemoveWorktrees] = useState(false);
   const [newPrUrl, setNewPrUrl] = useState('');
@@ -165,8 +172,20 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-60"
                 >
                   {executing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                  {executing ? 'Executing…' : 'Execute Task'}
+                  {executing ? 'Executing…' : `Execute in ${effectiveLabel}`}
                 </button>
+                {effectiveId !== 'antigravity' && (
+                  <button
+                    type="button"
+                    disabled={executing}
+                    onClick={() => onExecute(task.id, false, 'antigravity')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5 disabled:opacity-60"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    <Rocket className="w-3.5 h-3.5 text-sky-400" />
+                    Execute in Antigravity IDE
+                  </button>
+                )}
                 {settings.launchCommand && (
                   <button
                     type="button"
@@ -176,7 +195,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                     style={{ borderColor: 'var(--border)' }}
                   >
                     <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                    Execute + {settings.launchCommand}
+                    Execute + {cliLabel}
                   </button>
                 )}
               </div>
@@ -197,7 +216,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 <div>
                   <div className="font-medium text-violet-200">Completed Coding — Ready for Pull Request</div>
                   <div className="text-[11px] mt-0.5" style={{ color: 'var(--fg-muted)' }}>
-                    Raise PR will pull latest changes from each repo&apos;s base branch, check for merge issues, push the branch, create the PR, and move status to <strong>PR Created</strong>. You can also mark this task completed directly.
+                    Raise PR will commit pending changes, pull latest changes from each repo&apos;s base branch, check for merge issues, push the branch, create the PR, and move status to <strong>PR Created</strong>. You can also mark this task completed directly.
                   </div>
                 </div>
               </div>
@@ -262,8 +281,19 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
               >
                 <Rocket className="w-3.5 h-3.5" />
-                Open in {settings.editor}
+                Open in {effectiveLabel}
               </button>
+              {effectiveId !== 'antigravity' && (
+                <button
+                  type="button"
+                  onClick={() => onLaunch(task.id, false, 'antigravity')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <Rocket className="w-3.5 h-3.5 text-sky-400" />
+                  Open in Antigravity IDE
+                </button>
+              )}
               {settings.launchCommand && (
                 <button
                   type="button"
@@ -271,8 +301,8 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
                   style={{ borderColor: 'var(--border)' }}
                 >
-                  <Terminal className="w-3.5 h-3.5" />
-                  Launch + {settings.launchCommand}
+                  <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                  Launch {cliLabel}
                 </button>
               )}
               <button

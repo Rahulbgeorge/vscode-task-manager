@@ -26,6 +26,7 @@ import {
 import type {
   AppSnapshot,
   CreateTaskPayload,
+  EditorChoice,
   ExtensionSettings,
   LifecycleStage,
   MentionItem,
@@ -210,7 +211,7 @@ export const App: React.FC = () => {
   );
 
   const handleExecuteTask = useCallback(
-    (taskId: string, withCli = false) => {
+    (taskId: string, withCli = false, editorOverride?: EditorChoice) => {
       const requestId = nextRequestId('exec');
       setExecutingIds((prev) => new Set(prev).add(taskId));
       pendingActions.current.set(requestId, (ok, error, message) => {
@@ -222,7 +223,7 @@ export const App: React.FC = () => {
         if (ok && message) pushToast('info', message);
         else if (!ok && error) pushToast('error', error);
       });
-      postMessage({ type: 'executeTask', requestId, taskId, withCli });
+      postMessage({ type: 'executeTask', requestId, taskId, withCli, editorOverride });
     },
     [pushToast]
   );
@@ -253,8 +254,8 @@ export const App: React.FC = () => {
     postMessage({ type: 'deleteTask', requestId: nextRequestId('del'), taskId, removeWorktrees });
   }, []);
 
-  const handleLaunchTask = useCallback((taskId: string, withCli: boolean) => {
-    postMessage({ type: 'launchTask', requestId: nextRequestId('launch'), taskId, withCli });
+  const handleLaunchTask = useCallback((taskId: string, withCli: boolean, editorOverride?: EditorChoice) => {
+    postMessage({ type: 'launchTask', requestId: nextRequestId('launch'), taskId, withCli, editorOverride });
   }, []);
 
   const handleOpenWorkdocFile = useCallback((taskId: string, file: WorkdocFileKey) => {
@@ -375,7 +376,10 @@ export const App: React.FC = () => {
               <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
                 <span>{snapshot.repos.length} repos discovered across {snapshot.settings.repoRoots.length} folder space{snapshot.settings.repoRoots.length === 1 ? '' : 's'}</span>
                 <span>·</span>
-                <span>Editor: {snapshot.settings.editor}</span>
+                <span>
+                  Editor: {snapshot.effectiveEditor?.label ?? snapshot.settings.editor}
+                  {snapshot.effectiveEditor?.source === 'auto' ? ' (auto)' : ''}
+                </span>
               </div>
             )}
           </div>
@@ -804,7 +808,7 @@ export const App: React.FC = () => {
                             disabled={raisingPrIds.has(task.id)}
                             onClick={() => handleRaisePullRequest(task.id)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-60 transition-colors"
-                            title="Pull latest base branch, check conflicts, push, and raise PR"
+                            title="Commit changes, pull latest base branch, check conflicts, push, and raise PR"
                           >
                             {raisingPrIds.has(task.id) ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
@@ -832,10 +836,22 @@ export const App: React.FC = () => {
                           onClick={() => handleLaunchTask(task.id, false)}
                           className="p-1.5 rounded border hover:bg-white/10"
                           style={{ borderColor: 'var(--border)' }}
-                          title={`Open in ${snapshot.settings.editor}`}
+                          title={`Open in ${snapshot.effectiveEditor?.label ?? snapshot.settings.editor}`}
                         >
                           <Rocket className="w-3.5 h-3.5 text-sky-400" />
                         </button>
+
+                        {!isSidebar && (snapshot.effectiveEditor?.id ?? snapshot.settings.editor) !== 'antigravity' && (
+                          <button
+                            type="button"
+                            onClick={() => handleLaunchTask(task.id, false, 'antigravity')}
+                            className="px-1.5 py-1 rounded border text-[10.5px] font-medium text-sky-300 hover:bg-white/10"
+                            style={{ borderColor: 'var(--border)' }}
+                            title="Open in Antigravity IDE"
+                          >
+                            AGY
+                          </button>
+                        )}
 
                         {!isSidebar && snapshot.settings.launchCommand && (
                           <button
@@ -843,7 +859,7 @@ export const App: React.FC = () => {
                             onClick={() => handleLaunchTask(task.id, true)}
                             className="p-1.5 rounded border hover:bg-white/10"
                             style={{ borderColor: 'var(--border)' }}
-                            title={`Launch + ${snapshot.settings.launchCommand}`}
+                            title={`Launch ${snapshot.settings.launchCommand === 'claude' ? 'Claude Code' : snapshot.settings.launchCommand}`}
                           >
                             <Terminal className="w-3.5 h-3.5 text-emerald-400" />
                           </button>
@@ -887,6 +903,7 @@ export const App: React.FC = () => {
           projects={snapshot.projects}
           branchOverrides={snapshot.branchOverrides}
           settings={snapshot.settings}
+          effectiveEditor={snapshot.effectiveEditor}
           submitting={createSubmitting}
           error={createError}
           onSearchMentions={searchMentions}
@@ -902,6 +919,7 @@ export const App: React.FC = () => {
         <TaskDetailDrawer
           task={detailTask}
           settings={snapshot.settings}
+          effectiveEditor={snapshot.effectiveEditor}
           executing={executingIds.has(detailTask.id)}
           raisingPr={raisingPrIds.has(detailTask.id)}
           onUpdate={handleUpdateTask}
@@ -920,6 +938,8 @@ export const App: React.FC = () => {
       {settingsOpen && (
         <SettingsDrawer
           settings={snapshot.settings}
+          detectedEditor={snapshot.detectedEditor}
+          effectiveEditor={snapshot.effectiveEditor}
           repos={snapshot.repos}
           rootSummaries={snapshot.rootSummaries}
           branchOverrides={snapshot.branchOverrides}

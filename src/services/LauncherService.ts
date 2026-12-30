@@ -1,61 +1,90 @@
-import { spawn } from 'child_process';
-import * as fs from 'fs';
-import * as os from 'os';
 import * as vscode from 'vscode';
-import type { ExtensionSettings, Task } from '../types';
+import type { EditorChoice, ExtensionSettings, Task } from '../types';
 import { buildStarterPrompt } from '../templates/workdocTemplates';
+import {
+  EditorRegistry,
+  createDefaultEditorRegistry,
+  defaultFileExists,
+  defaultSpawnDetached,
+  type EditorDescriptor,
+  type EditorLaunchContext,
+  type FileExistsFn,
+  type SpawnDetachedFn,
+} from './editors';
 
-const MAC_APP_BINARIES: Record<'antigravity' | 'cursor' | 'code', string[]> = {
-  antigravity: [
-    'antigravity-ide',
-    'antigravity',
-    '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
-    `${os.homedir()}/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide`,
-  ],
-  cursor: [
-    'cursor',
-    '/Applications/Cursor.app/Contents/Resources/app/bin/cursor',
-    `${os.homedir()}/Applications/Cursor.app/Contents/Resources/app/bin/cursor`,
-  ],
-  code: [
-    'code',
-    '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
-    `${os.homedir()}/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code`,
-  ],
-};
+export interface LaunchTaskOptions {
+  withCli: boolean;
+  /** Explicitly target a specific editor adapter (e.g. 'antigravity'), overriding settings.editor. */
+  editorOverride?: EditorChoice;
+  /** Attempt native chat launch / return chat hint for editors that support it (Antigravity, Cursor). */
+  openChat?: boolean;
+}
 
-const MAC_APP_NAMES: Record<'antigravity' | 'cursor' | 'code', string[]> = {
-  antigravity: ['Antigravity IDE', 'Antigravity'],
-  cursor: ['Cursor'],
-  code: ['Visual Studio Code'],
-};
+export interface LaunchTaskResult {
+  launchedEditor: string;
+  launchedEditorId: string;
+  launchedCli: boolean;
+  promptCopied: boolean;
+  chatLaunched: boolean;
+  chatHint?: string;
+  warning?: string;
+}
 
-function spawnDetached(cmd: string, args: string[]): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const child = spawn(cmd, args, {
-        detached: true,
-        stdio: 'ignore',
-      });
-      child.once('error', () => resolve(false));
-      child.once('spawn', () => {
-        child.unref();
-        resolve(true);
-      });
-    } catch {
-      resolve(false);
-    }
-  });
+export interface HostEditorInfo {
+  detectedEditor?: EditorDescriptor;
+  effectiveEditor: EditorDescriptor;
+}
+
+export interface LauncherDeps {
+  registry?: EditorRegistry;
+  platform?: NodeJS.Platform;
+  spawnDetached?: SpawnDetachedFn;
+  fileExists?: FileExistsFn;
 }
 
 export class LauncherService {
+  public readonly registry: EditorRegistry;
+  private readonly platform: NodeJS.Platform;
+  private readonly spawnDetached: SpawnDetachedFn;
+  private readonly fileExists: FileExistsFn;
+
+  constructor(deps: LauncherDeps = {}) {
+    this.registry = deps.registry ?? createDefaultEditorRegistry();
+    this.platform = deps.platform ?? process.platform;
+    this.spawnDetached = deps.spawnDetached ?? defaultSpawnDetached;
+    this.fileExists = deps.fileExists ?? defaultFileExists;
+  }
+
+  public getHostEditorInfo(settings: ExtensionSettings): HostEditorInfo {
+    const appName = vscode.env.appName || '';
+    const uriScheme = vscode.env.uriScheme || '';
+    const resolved = this.registry.resolveTargetAdapter(settings.editor, appName, uriScheme);
+
+    return {
+      detectedEditor: resolved.detected
+        ? {
+            id: resolved.detected.id,
+            label: resolved.detected.label,
+            supportsNativeChat: resolved.detected.supportsNativeChat,
+            appName,
+          }
+        : undefined,
+      effectiveEditor: {
+        id: resolved.adapter.id,
+        label: resolved.adapter.label,
+        supportsNativeChat: resolved.adapter.supportsNativeChat,
+        source: resolved.source,
+      },
+    };
+  }
+
   public async launchTask(
     task: Task,
     settings: ExtensionSettings,
-    options: { withCli: boolean }
-  ): Promise<{ launchedEditor: string; launchedCli: boolean; promptCopied: boolean; warning?: string }> {
-    const targetPath = fs.existsSync(task.workspaceFile) ? task.workspaceFile : task.workspacePath;
-    if (!fs.existsSync(targetPath)) {
+    options: LaunchTaskOptions
+  ): Promise<LaunchTaskResult> {
+    const targetPath = this.fileExists(task.workspaceFile) ? task.workspaceFile : task.workspacePath;
+    if (!this.fileExists(targetPath)) {
       throw new Error(`Workspace does not exist on disk: ${targetPath}`);
     }
 
@@ -68,47 +97,52 @@ export class LauncherService {
       promptCopied = false;
     }
 
-    let launchedEditor = '';
-    let warning: string | undefined;
+    const appName = vscode.env.appName || '';
+    const uriScheme = vscode.env.uriScheme || '';
+    const choice = options.editorOverride ?? settings.editor;
+    const resolved = this.registry.resolveTargetAdapter(choice, appName, uriScheme);
+    const adapter = resolved.adapter;
 
-    if (settings.editor === 'custom' && settings.customEditorPath.trim()) {
-      const ok = await spawnDetached(settings.customEditorPath.trim(), [targetPath]);
-      if (ok) {
-        launchedEditor = settings.customEditorPath.trim();
-      } else {
-        warning = `Custom editor path failed (${settings.customEditorPath}). Falling back to vscode.openFolder.`;
-      }
-    } else {
-      const editorKey: 'antigravity' | 'cursor' | 'code' =
-        settings.editor === 'code' ? 'code' : settings.editor === 'cursor' ? 'cursor' : 'antigravity';
-      const candidates = MAC_APP_BINARIES[editorKey];
-      for (const bin of candidates) {
-        if (bin.startsWith('/') && !fs.existsSync(bin)) continue;
-        const ok = await spawnDetached(bin, [targetPath]);
-        if (ok) {
-          launchedEditor = editorKey;
-          break;
-        }
-      }
+    const ctx: EditorLaunchContext = {
+      settings,
+      platform: this.platform,
+      spawnDetached: this.spawnDetached,
+      fileExists: this.fileExists,
+      openInCurrentHost: async (p) => {
+        await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(p), { forceNewWindow: true });
+      },
+      executeCommand: async (command, ...args) => vscode.commands.executeCommand(command, ...args),
+    };
 
-      if (!launchedEditor && process.platform === 'darwin') {
-        for (const appName of MAC_APP_NAMES[editorKey]) {
-          const ok = await spawnDetached('open', ['-a', appName, targetPath]);
-          if (ok) {
-            launchedEditor = appName;
-            break;
-          }
-        }
-      }
-    }
+    const openRes = await adapter.openWorkspace(targetPath, ctx);
+    let launchedEditor = openRes.launchedAs;
+    let launchedEditorId = adapter.id;
+    let warning = openRes.warning;
 
-    if (!launchedEditor) {
+    if (!openRes.ok) {
       try {
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(targetPath), { forceNewWindow: true });
-        launchedEditor = 'current editor';
+        launchedEditor = resolved.detected?.label || 'current editor';
+        launchedEditorId = resolved.detected?.id || adapter.id;
       } catch (err) {
         warning = `Could not launch editor automatically: ${err instanceof Error ? err.message : String(err)}`;
       }
+    }
+
+    let chatLaunched = false;
+    let chatHint: string | undefined;
+    const wantsChat = Boolean(options.openChat) || (adapter.supportsNativeChat && !options.withCli);
+    if (wantsChat && adapter.openChat) {
+      const isCurrentHost = resolved.detected?.id === adapter.id;
+      const chatRes = await adapter.openChat({
+        task,
+        starterPrompt,
+        targetPath,
+        isCurrentHost,
+        executeCommand: ctx.executeCommand,
+      });
+      chatLaunched = chatRes.launched;
+      chatHint = chatRes.hint;
     }
 
     let launchedCli = false;
@@ -127,6 +161,14 @@ export class LauncherService {
       }
     }
 
-    return { launchedEditor, launchedCli, promptCopied, warning };
+    return {
+      launchedEditor,
+      launchedEditorId,
+      launchedCli,
+      promptCopied,
+      chatLaunched,
+      chatHint,
+      warning,
+    };
   }
 }
