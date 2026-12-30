@@ -98,13 +98,14 @@
         "aiTaskManager.editor": {
           "type": "string",
           "enum": [
+            "auto",
             "antigravity",
             "cursor",
             "code",
             "custom"
           ],
-          "default": "antigravity",
-          "description": "Target editor used to launch dedicated task workspaces (Antigravity IDE, Cursor, VS Code, or custom path)."
+          "default": "auto",
+          "description": "Target editor used to launch dedicated task workspaces ('auto' detects the active editor: Antigravity IDE, Cursor, or VS Code)."
         },
         "aiTaskManager.customEditorPath": {
           "type": "string",

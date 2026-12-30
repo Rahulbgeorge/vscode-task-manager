@@ -17,6 +17,7 @@ import type {
   AppSnapshot,
   ClientMessage,
   CreateTaskPayload,
+  EditorChoice,
   ExtensionSettings,
   HostMessage,
   Project,
@@ -166,7 +167,7 @@ export class TaskManagerController implements vscode.Disposable {
       repoRoots: cfg.get<string[]>('repoRoots', []),
       repoScanDepth: cfg.get<number>('repoScanDepth', 3),
       defaultBaseBranch: cfg.get<string>('defaultBaseBranch', 'development'),
-      editor: cfg.get<'antigravity' | 'cursor' | 'code' | 'custom'>('editor', 'antigravity'),
+      editor: cfg.get<EditorChoice>('editor', 'auto'),
       customEditorPath: cfg.get<string>('customEditorPath', ''),
       workspacesRoot: cfg.get<string>('workspacesRoot', '~/ai-task-workspaces'),
       dataDir: cfg.get<string>('dataDir', '~/.ai-task-manager'),
@@ -262,6 +263,7 @@ export class TaskManagerController implements vscode.Disposable {
   private getSnapshot(): AppSnapshot {
     const settings = this.getSettings();
     const repos = this.store.getRepos();
+    const editorInfo = this.launcher.getHostEditorInfo(settings);
     return {
       tasks: this.store.getTasks(),
       projects: this.store.getProjects(),
@@ -272,6 +274,8 @@ export class TaskManagerController implements vscode.Disposable {
       scanning: this.scanning,
       lastScanAt: this.store.getLastScanAt(),
       lastScanError: this.lastScanError,
+      detectedEditor: editorInfo.detectedEditor,
+      effectiveEditor: editorInfo.effectiveEditor,
     };
   }
 
@@ -392,7 +396,7 @@ export class TaskManagerController implements vscode.Disposable {
       }
 
       case 'executeTask': {
-        await this.handleExecuteTask(webview, msg.requestId, msg.taskId, Boolean(msg.withCli));
+        await this.handleExecuteTask(webview, msg.requestId, msg.taskId, Boolean(msg.withCli), msg.editorOverride, msg.openChat);
         return;
       }
 
@@ -729,7 +733,9 @@ export class TaskManagerController implements vscode.Disposable {
     webview: vscode.Webview,
     requestId: string,
     taskId: string,
-    withCli: boolean
+    withCli: boolean,
+    editorOverride?: EditorChoice,
+    openChat?: boolean
   ): Promise<void> {
     const existing = this.store.getTaskById(taskId);
     if (!existing) {
@@ -738,7 +744,7 @@ export class TaskManagerController implements vscode.Disposable {
     }
 
     if (!existing.isDraft) {
-      await this.handleLaunchTask(webview, { type: 'launchTask', requestId, taskId, withCli });
+      await this.handleLaunchTask(webview, { type: 'launchTask', requestId, taskId, withCli, editorOverride, openChat });
       return;
     }
 
@@ -783,8 +789,11 @@ export class TaskManagerController implements vscode.Disposable {
       try {
         const launchRes = await this.launcher.launchTask(targetTask, settings, {
           withCli,
+          editorOverride,
+          openChat,
         });
-        launchMsg = ` Launched in ${launchRes.launchedEditor}${launchRes.launchedCli ? ` + terminal` : ''}${launchRes.promptCopied ? ' (starter prompt copied)' : ''}.`;
+        const chatSuffix = launchRes.chatLaunched ? ' (chat opened)' : launchRes.chatHint ? ` — ${launchRes.chatHint}` : launchRes.promptCopied ? ' (starter prompt copied)' : '';
+        launchMsg = ` Launched in ${launchRes.launchedEditor}${launchRes.launchedCli ? ` + ${settings.launchCommand}` : ''}${chatSuffix}.`;
         if (launchRes.warning) {
           this.post(webview, { type: 'toast', level: 'warning', message: launchRes.warning });
         }
@@ -1027,21 +1036,26 @@ export class TaskManagerController implements vscode.Disposable {
     }
 
     if (task.isDraft) {
-      await this.handleExecuteTask(webview, msg.requestId, msg.taskId, msg.withCli);
+      await this.handleExecuteTask(webview, msg.requestId, msg.taskId, msg.withCli, msg.editorOverride, msg.openChat);
       return;
     }
 
     try {
       const settings = this.getSettings();
-      const res = await this.launcher.launchTask(task, settings, { withCli: msg.withCli });
+      const res = await this.launcher.launchTask(task, settings, {
+        withCli: msg.withCli,
+        editorOverride: msg.editorOverride,
+        openChat: msg.openChat,
+      });
       if (res.warning) {
         this.post(webview, { type: 'toast', level: 'warning', message: res.warning });
       }
+      const chatSuffix = res.chatLaunched ? ' (chat opened)' : res.chatHint ? ` — ${res.chatHint}` : res.promptCopied ? ' (starter prompt copied)' : '';
       this.post(webview, {
         type: 'actionResult',
         requestId: msg.requestId,
         ok: true,
-        message: `Opened ${task.code} in ${res.launchedEditor}${res.launchedCli ? ` + terminal` : ''}${res.promptCopied ? ' (starter prompt copied)' : ''}.`,
+        message: `Opened ${task.code} in ${res.launchedEditor}${res.launchedCli ? ` + ${settings.launchCommand}` : ''}${chatSuffix}.`,
       });
     } catch (err) {
       this.post(webview, {

@@ -9,7 +9,15 @@ export type LifecycleStage =
   | 'in_production'
   | 'blocked';
 
-export type EditorChoice = 'antigravity' | 'cursor' | 'code' | 'custom';
+export type EditorChoice = 'auto' | 'antigravity' | 'cursor' | 'code' | 'custom';
+
+export interface EditorInfo {
+  id: string;
+  label: string;
+  supportsNativeChat: boolean;
+  source?: 'auto' | 'setting' | 'fallback';
+  appName?: string;
+}
 
 export interface DiscoveredRepo {
   id: string;
@@ -291,6 +299,8 @@ export interface AppSnapshot {
   scanning: boolean;
   lastScanAt?: string;
   lastScanError?: string;
+  detectedEditor?: EditorInfo;
+  effectiveEditor?: EditorInfo;
 }
 
 export interface CreateTaskPayload {
@@ -330,11 +340,11 @@ export type ClientMessage =
   | { type: 'searchMentions'; requestId: string; query: string }
   | { type: 'createTask'; requestId: string; payload: CreateTaskPayload }
   | { type: 'createDraft'; requestId: string; payload: CreateTaskPayload }
-  | { type: 'executeTask'; requestId: string; taskId: string; withCli?: boolean }
+  | { type: 'executeTask'; requestId: string; taskId: string; withCli?: boolean; editorOverride?: EditorChoice; openChat?: boolean }
   | { type: 'raisePullRequest'; requestId: string; taskId: string }
   | { type: 'updateTask'; requestId: string; payload: UpdateTaskPayload }
   | { type: 'deleteTask'; requestId: string; taskId: string; removeWorktrees: boolean }
-  | { type: 'launchTask'; requestId: string; taskId: string; withCli: boolean }
+  | { type: 'launchTask'; requestId: string; taskId: string; withCli: boolean; editorOverride?: EditorChoice; openChat?: boolean }
   | { type: 'openWorkdocFile'; taskId: string; file: WorkdocFileKey }
   | { type: 'openWorkdocFolder'; taskId: string }
   | { type: 'copyStarterPrompt'; taskId: string }

@@ -13,6 +13,7 @@ import {
 import type {
   DiscoveredRepo,
   EditorChoice,
+  EditorInfo,
   ExtensionSettings,
   RepoBranchOverride,
   RootSpaceSummary,
@@ -20,6 +21,8 @@ import type {
 
 interface SettingsDrawerProps {
   settings: ExtensionSettings;
+  detectedEditor?: EditorInfo;
+  effectiveEditor?: EditorInfo;
   repos: DiscoveredRepo[];
   rootSummaries: RootSpaceSummary[];
   branchOverrides: RepoBranchOverride;
@@ -34,6 +37,7 @@ interface SettingsDrawerProps {
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   settings,
+  detectedEditor,
   repos,
   rootSummaries,
   branchOverrides,
@@ -313,6 +317,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   onChange={(e) => setEditor(e.target.value as EditorChoice)}
                   className="w-full px-2.5 py-1.5 text-xs"
                 >
+                  <option value="auto">
+                    Auto-detect{detectedEditor ? ` (Current: ${detectedEditor.label})` : ''}
+                  </option>
                   <option value="antigravity">Antigravity IDE</option>
                   <option value="cursor">Cursor</option>
                   <option value="code">VS Code</option>

@@ -16,6 +16,7 @@ export interface RepoConflictInfo {
 export interface PullRequestResult {
   ok: boolean;
   prUrls: string[];
+  committedRepos: string[];
   pushedRepos: string[];
   conflicts: RepoConflictInfo[];
   warnings: string[];
@@ -106,11 +107,12 @@ export function buildRaisePrPrompt(task: Task, conflicts: RepoConflictInfo[] = [
     ...repoLines,
     conflictBlock,
     'Steps:',
-    '1. Take a fresh pull from each repo base branch and merge it into the task branch.',
-    '2. Check for any merge conflicts, resolve them cleanly, and re-run relevant checks/tests.',
-    `3. Push \`${task.branchName}\` to remote.`,
-    '4. Raise the pull request(s) against each repo base branch.',
-    '5. Update `workdoc/status.json` to `stage: "pr_created"`, `is_pr_created: true`, `is_completed: false`, and add the PR URL(s) to `prUrls`.',
+    '1. Commit any uncommitted changes in each task worktree.',
+    '2. Take a fresh pull from each repo base branch and merge it into the task branch.',
+    '3. Check for any merge conflicts, resolve them cleanly, and re-run relevant checks/tests.',
+    `4. Push \`${task.branchName}\` to remote.`,
+    '5. Raise the pull request(s) against each repo base branch.',
+    '6. Update `workdoc/status.json` to `stage: "pr_created"`, `is_pr_created: true`, `is_completed: false`, and add the PR URL(s) to `prUrls`.',
   ].join('\n');
 }
 
@@ -132,6 +134,7 @@ export class PullRequestService {
   public async raisePullRequests(task: Task): Promise<PullRequestResult> {
     const warnings: string[] = [];
     const prUrls: string[] = [];
+    const committedRepos: string[] = [];
     const pushedRepos: string[] = [];
     const conflicts: RepoConflictInfo[] = [];
 
@@ -139,6 +142,7 @@ export class PullRequestService {
       return {
         ok: false,
         prUrls,
+        committedRepos,
         pushedRepos,
         conflicts,
         warnings,
@@ -146,35 +150,46 @@ export class PullRequestService {
       };
     }
 
-    // 1. Validate worktrees exist and have no uncommitted changes
-    const dirtyRepos: string[] = [];
+    // 1. Validate worktrees exist and auto-commit any uncommitted changes
     for (const repo of task.repos) {
       const worktreePath = path.join(task.workspacePath, `${task.code}_${repo.name}`);
       if (!fs.existsSync(worktreePath)) {
         return {
           ok: false,
           prUrls,
+          committedRepos,
           pushedRepos,
           conflicts,
           warnings,
           error: `Worktree not found for ${repo.name}: ${worktreePath}`,
         };
       }
-      if (await this.gitService.hasUncommittedChanges(worktreePath)) {
-        dirtyRepos.push(repo.name);
+      try {
+        const committed = await this.gitService.commitAllChanges(
+          worktreePath,
+          `${task.code}: ${task.title}`
+        );
+        if (committed) {
+          committedRepos.push(repo.name);
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          prUrls,
+          committedRepos,
+          pushedRepos,
+          conflicts,
+          warnings,
+          error: `Failed to commit changes in ${repo.name}: ${
+            err instanceof Error ? err.message.split('\n')[0] : String(err)
+          }`,
+          agentPrompt: buildRaisePrPrompt(task),
+        };
       }
     }
 
-    if (dirtyRepos.length > 0) {
-      return {
-        ok: false,
-        prUrls,
-        pushedRepos,
-        conflicts,
-        warnings,
-        error: `Uncommitted changes detected in: ${dirtyRepos.join(', ')}. Commit or stash changes before raising a pull request.`,
-        agentPrompt: buildRaisePrPrompt(task),
-      };
+    if (committedRepos.length > 0) {
+      warnings.push(`Committed pending changes in: ${committedRepos.join(', ')}.`);
     }
 
     // 2. Fetch fresh base branch & merge into task branch for each repo
@@ -226,6 +241,7 @@ export class PullRequestService {
       return {
         ok: false,
         prUrls,
+        committedRepos,
         pushedRepos,
         conflicts,
         warnings,
@@ -248,6 +264,7 @@ export class PullRequestService {
         return {
           ok: false,
           prUrls,
+          committedRepos,
           pushedRepos,
           conflicts,
           warnings,
@@ -272,6 +289,7 @@ export class PullRequestService {
         return {
           ok: false,
           prUrls,
+          committedRepos,
           pushedRepos,
           conflicts,
           warnings,
@@ -285,13 +303,15 @@ export class PullRequestService {
 
     const dedupedUrls = Array.from(new Set([...task.prUrls, ...prUrls]));
     const repoNames = task.repos.map((r) => r.name).join(', ');
+    const commitNote = committedRepos.length > 0 ? ` (committed changes in ${committedRepos.join(', ')})` : '';
     return {
       ok: true,
       prUrls: dedupedUrls,
+      committedRepos,
       pushedRepos,
       conflicts: [],
       warnings,
-      summary: `PR raised for ${repoNames} (${task.branchName} → ${task.repos.map((r) => r.baseBranch).join(', ')}).`,
+      summary: `PR raised for ${repoNames}${commitNote} (${task.branchName} → ${task.repos.map((r) => r.baseBranch).join(', ')}).`,
     };
   }
 
