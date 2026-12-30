@@ -90,6 +90,7 @@ export interface Task {
   progressPercent: number;
   statusSummary: string;
   blockers: string[];
+  isDraft?: boolean;
   syncError?: string;
   archived: boolean;
   createdAt: string;
@@ -255,6 +256,7 @@ export interface CreateTaskPayload {
   repos: TaskRepoRef[];
   attachments: ContextAttachment[];
   launchAfterCreate: boolean;
+  isDraft?: boolean;
 }
 
 export interface UpdateTaskPayload {
@@ -281,6 +283,8 @@ export type ClientMessage =
   | { type: 'rescanRepos' }
   | { type: 'searchMentions'; requestId: string; query: string }
   | { type: 'createTask'; requestId: string; payload: CreateTaskPayload }
+  | { type: 'createDraft'; requestId: string; payload: CreateTaskPayload }
+  | { type: 'executeTask'; requestId: string; taskId: string; withCli?: boolean }
   | { type: 'updateTask'; requestId: string; payload: UpdateTaskPayload }
   | { type: 'deleteTask'; requestId: string; taskId: string; removeWorktrees: boolean }
   | { type: 'launchTask'; requestId: string; taskId: string; withCli: boolean }

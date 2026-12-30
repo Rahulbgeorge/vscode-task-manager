@@ -15,6 +15,7 @@ import { buildStarterPrompt } from '../templates/workdocTemplates';
 import type {
   AppSnapshot,
   ClientMessage,
+  CreateTaskPayload,
   ExtensionSettings,
   HostMessage,
   Project,
@@ -260,9 +261,11 @@ export class TaskManagerController implements vscode.Disposable {
   private updateStatusBar(): void {
     const active = this.store.getTasks().filter((t) => !t.archived);
     const done = active.filter((t) => t.checked || t.stage === 'completed' || t.stage === 'pr_created' || t.stage === 'in_production').length;
+    const drafts = active.filter((t) => t.isDraft).length;
     const blocked = active.filter((t) => t.stage === 'blocked' || Boolean(t.syncError)).length;
+    const draftSuffix = drafts > 0 ? ` · ${drafts} draft` : '';
     const suffix = blocked > 0 ? ` · ${blocked}⚠` : '';
-    this.statusBarItem.text = `$(checklist) Tasks: ${done}/${active.length}${suffix}`;
+    this.statusBarItem.text = `$(checklist) Tasks: ${done}/${active.length}${draftSuffix}${suffix}`;
     this.statusBarItem.tooltip = 'Open AI Task Manager Dashboard';
   }
 
@@ -358,7 +361,17 @@ export class TaskManagerController implements vscode.Disposable {
       }
 
       case 'createTask': {
-        await this.handleCreateTask(webview, msg);
+        await this.handleCreateTask(webview, msg.requestId, msg.payload, Boolean(msg.payload.isDraft));
+        return;
+      }
+
+      case 'createDraft': {
+        await this.handleCreateTask(webview, msg.requestId, msg.payload, true);
+        return;
+      }
+
+      case 'executeTask': {
+        await this.handleExecuteTask(webview, msg.requestId, msg.taskId, Boolean(msg.withCli));
         return;
       }
 
@@ -543,20 +556,21 @@ export class TaskManagerController implements vscode.Disposable {
 
   private async handleCreateTask(
     webview: vscode.Webview,
-    msg: Extract<ClientMessage, { type: 'createTask' }>
+    requestId: string,
+    payload: CreateTaskPayload,
+    isDraft: boolean
   ): Promise<void> {
-    const { payload } = msg;
     const title = payload.title.trim();
     const code = normalizeTaskCode(payload.code);
 
     if (!title) {
-      this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Task title is required.' });
+      this.post(webview, { type: 'actionResult', requestId, ok: false, error: 'Task title is required.' });
       return;
     }
     if (!isValidTaskCode(code)) {
       this.post(webview, {
         type: 'actionResult',
-        requestId: msg.requestId,
+        requestId,
         ok: false,
         error: 'Task code must be exactly 5 alphanumeric characters (e.g., SEC01).',
       });
@@ -565,16 +579,16 @@ export class TaskManagerController implements vscode.Disposable {
     if (this.store.getTaskByCode(code)) {
       this.post(webview, {
         type: 'actionResult',
-        requestId: msg.requestId,
+        requestId,
         ok: false,
         error: `Task code "${code}" is already in use.`,
       });
       return;
     }
-    if (!payload.repos || payload.repos.length === 0) {
+    if (!isDraft && (!payload.repos || payload.repos.length === 0)) {
       this.post(webview, {
         type: 'actionResult',
-        requestId: msg.requestId,
+        requestId,
         ok: false,
         error: 'Select at least one repository (type @repo_name) for the dedicated workspace.',
       });
@@ -588,7 +602,7 @@ export class TaskManagerController implements vscode.Disposable {
       title
     );
     const now = new Date().toISOString();
-    const resolvedRepos = payload.repos.map((r) => ({
+    const resolvedRepos = (payload.repos || []).map((r) => ({
       ...r,
       localPath: path.resolve(expandTilde(r.localPath, os.homedir())),
       name: r.name.trim(),
@@ -612,12 +626,27 @@ export class TaskManagerController implements vscode.Disposable {
       attachments: payload.attachments,
       prUrls: [],
       progressPercent: 0,
-      statusSummary: 'Workspace provisioned and ready to start.',
+      statusSummary: isDraft
+        ? 'Draft saved — click Execute Task to provision workspace and start.'
+        : 'Workspace provisioned and ready to start.',
       blockers: [],
+      isDraft,
       archived: false,
       createdAt: now,
       updatedAt: now,
     };
+
+    if (isDraft) {
+      this.store.addTask(task);
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: true,
+        message: `Saved draft ${code}. Click Execute Task when you are ready to run it.`,
+        data: { taskId: task.id },
+      });
+      return;
+    }
 
     try {
       const provResult = await this.provisioner.provision(task, settings.fetchBeforeWorktree);
@@ -651,7 +680,7 @@ export class TaskManagerController implements vscode.Disposable {
 
       this.post(webview, {
         type: 'actionResult',
-        requestId: msg.requestId,
+        requestId,
         ok: true,
         message: `Created ${code} with ${task.repos.length} repo worktree${task.repos.length === 1 ? '' : 's'}.${launchMsg}`,
         data: { taskId: task.id },
@@ -659,7 +688,94 @@ export class TaskManagerController implements vscode.Disposable {
     } catch (err) {
       this.post(webview, {
         type: 'actionResult',
-        requestId: msg.requestId,
+        requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private async handleExecuteTask(
+    webview: vscode.Webview,
+    requestId: string,
+    taskId: string,
+    withCli: boolean
+  ): Promise<void> {
+    const existing = this.store.getTaskById(taskId);
+    if (!existing) {
+      this.post(webview, { type: 'actionResult', requestId, ok: false, error: 'Task not found.' });
+      return;
+    }
+
+    if (!existing.isDraft) {
+      await this.handleLaunchTask(webview, { type: 'launchTask', requestId, taskId, withCli });
+      return;
+    }
+
+    if (!existing.repos || existing.repos.length === 0) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: false,
+        error: `Draft ${existing.code} has no repositories attached. Add at least one repository before executing.`,
+      });
+      return;
+    }
+
+    const settings = this.getSettings();
+    const taskCopy: Task = {
+      ...existing,
+      repos: existing.repos.map((r) => ({ ...r })),
+    };
+    const hadNewOrInitRepo = taskCopy.repos.some((r) => r.mode === 'new_repo' || r.mode === 'init_existing');
+
+    try {
+      const provResult = await this.provisioner.provision(taskCopy, settings.fetchBeforeWorktree);
+      const updated = this.store.updateTask(taskId, (t) => ({
+        ...t,
+        repos: taskCopy.repos,
+        isDraft: false,
+        statusSummary: 'Workspace provisioned and ready to start.',
+        syncError: undefined,
+        updatedAt: new Date().toISOString(),
+      }));
+
+      if (hadNewOrInitRepo && settings.repoRoots.length > 0) {
+        void this.rescanRepos();
+      }
+
+      if (provResult.warnings.length > 0) {
+        vscode.window.showWarningMessage(`${taskCopy.code}: ${provResult.warnings.join(' | ')}`);
+      }
+
+      const targetTask = updated ?? { ...taskCopy, isDraft: false };
+      let launchMsg = '';
+      try {
+        const launchRes = await this.launcher.launchTask(targetTask, settings, {
+          withCli,
+        });
+        launchMsg = ` Launched in ${launchRes.launchedEditor}${launchRes.launchedCli ? ` + terminal` : ''}${launchRes.promptCopied ? ' (starter prompt copied)' : ''}.`;
+        if (launchRes.warning) {
+          this.post(webview, { type: 'toast', level: 'warning', message: launchRes.warning });
+        }
+      } catch (launchErr) {
+        this.post(webview, {
+          type: 'toast',
+          level: 'warning',
+          message: `Workspace provisioned for ${taskCopy.code}, but launch failed: ${launchErr instanceof Error ? launchErr.message : String(launchErr)}`,
+        });
+      }
+
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: true,
+        message: `Executed ${taskCopy.code} with ${taskCopy.repos.length} repo worktree${taskCopy.repos.length === 1 ? '' : 's'}.${launchMsg}`,
+      });
+    } catch (err) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -712,7 +828,7 @@ export class TaskManagerController implements vscode.Disposable {
       updatedAt: new Date().toISOString(),
     }));
 
-    if (updated) {
+    if (updated && !updated.isDraft) {
       // Sync stage/checkbox/summary back to workdoc/status.json so both sides stay aligned
       if (
         payload.stage !== undefined ||
@@ -751,7 +867,7 @@ export class TaskManagerController implements vscode.Disposable {
     }
 
     try {
-      if (msg.removeWorktrees) {
+      if (msg.removeWorktrees && !task.isDraft) {
         await this.provisioner.cleanupWorkspace(task);
       }
       this.store.deleteTask(task.id);
@@ -759,7 +875,7 @@ export class TaskManagerController implements vscode.Disposable {
         type: 'actionResult',
         requestId: msg.requestId,
         ok: true,
-        message: msg.removeWorktrees ? `Deleted ${task.code} and removed its worktrees.` : `Removed ${task.code} from Task Manager.`,
+        message: msg.removeWorktrees && !task.isDraft ? `Deleted ${task.code} and removed its worktrees.` : `Removed ${task.code} from Task Manager.`,
       });
     } catch (err) {
       this.post(webview, {
@@ -778,6 +894,11 @@ export class TaskManagerController implements vscode.Disposable {
     const task = this.store.getTaskById(msg.taskId);
     if (!task) {
       this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: 'Task not found.' });
+      return;
+    }
+
+    if (task.isDraft) {
+      await this.handleExecuteTask(webview, msg.requestId, msg.taskId, msg.withCli);
       return;
     }
 

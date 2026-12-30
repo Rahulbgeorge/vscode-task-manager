@@ -4,6 +4,7 @@ import {
   Archive,
   CheckCircle2,
   ClipboardCopy,
+  Clock,
   ExternalLink,
   FileCode2,
   FileText,
@@ -12,6 +13,8 @@ import {
   FolderOpen,
   GitBranch,
   Layers,
+  Loader2,
+  Play,
   RefreshCw,
   Rocket,
   Terminal,
@@ -31,7 +34,9 @@ import { LIFECYCLE_STAGES, PRIORITY_LABELS, STAGE_LABELS } from '../../../src/ut
 interface TaskDetailDrawerProps {
   task: Task;
   settings: ExtensionSettings;
+  executing?: boolean;
   onUpdate: (payload: UpdateTaskPayload) => void;
+  onExecute: (taskId: string, withCli: boolean) => void;
   onLaunch: (taskId: string, withCli: boolean) => void;
   onOpenWorkdocFile: (taskId: string, file: WorkdocFileKey) => void;
   onOpenWorkdocFolder: (taskId: string) => void;
@@ -61,7 +66,9 @@ const WORKDOC_FILES: Array<{ key: WorkdocFileKey; label: string; desc: string }>
 export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   task,
   settings,
+  executing = false,
   onUpdate,
+  onExecute,
   onLaunch,
   onOpenWorkdocFile,
   onOpenWorkdocFolder,
@@ -103,6 +110,12 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
                 {task.code}
               </span>
+              {task.isDraft && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                  <Clock className="w-3 h-3" />
+                  Draft · Delayed
+                </span>
+              )}
               <select
                 value={task.priority}
                 onChange={(e) => onUpdate({ id: task.id, priority: e.target.value as Priority })}
@@ -124,47 +137,93 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-          {/* Quick Actions */}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => onLaunch(task.id, false)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium"
-              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+          {/* Draft Banner */}
+          {task.isDraft && (
+            <div
+              className="rounded-lg border px-3.5 py-3 flex flex-col gap-2.5 text-xs"
+              style={{
+                background: 'rgba(251,191,36,0.08)',
+                borderColor: 'rgba(251,191,36,0.35)',
+              }}
             >
-              <Rocket className="w-3.5 h-3.5" />
-              Open in {settings.editor}
-            </button>
-            {settings.launchCommand && (
+              <div className="flex items-start gap-2">
+                <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-medium text-amber-200">Delayed Draft — Workspace Not Provisioned Yet</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--fg-muted)' }}>
+                    No git worktree or editor session has been started for this task. Click <strong>Execute Task</strong> when you are ready to run it.
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={executing}
+                  onClick={() => onExecute(task.id, false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-60"
+                >
+                  {executing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                  {executing ? 'Executing…' : 'Execute Task'}
+                </button>
+                {settings.launchCommand && (
+                  <button
+                    type="button"
+                    disabled={executing}
+                    onClick={() => onExecute(task.id, true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5 disabled:opacity-60"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                    Execute + {settings.launchCommand}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Quick Actions */}
+          {!task.isDraft && (
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => onLaunch(task.id, true)}
+                onClick={() => onLaunch(task.id, false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium"
+                style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                Open in {settings.editor}
+              </button>
+              {settings.launchCommand && (
+                <button
+                  type="button"
+                  onClick={() => onLaunch(task.id, true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <Terminal className="w-3.5 h-3.5" />
+                  Launch + {settings.launchCommand}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onCopyPrompt(task.id)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
                 style={{ borderColor: 'var(--border)' }}
               >
-                <Terminal className="w-3.5 h-3.5" />
-                Launch + {settings.launchCommand}
+                <ClipboardCopy className="w-3.5 h-3.5" />
+                Copy Prompt
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onCopyPrompt(task.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs hover:bg-white/5"
-              style={{ borderColor: 'var(--border)' }}
-            >
-              <ClipboardCopy className="w-3.5 h-3.5" />
-              Copy Prompt
-            </button>
-            <button
-              type="button"
-              onClick={() => onResync(task.id)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs hover:bg-white/5"
-              style={{ borderColor: 'var(--border)' }}
-              title="Re-read workdoc/status.json"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => onResync(task.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs hover:bg-white/5"
+                style={{ borderColor: 'var(--border)' }}
+                title="Re-read workdoc/status.json"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* Sync error warning */}
           {task.syncError && (
@@ -414,34 +473,45 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--fg-muted)' }}>
                 workdoc/ Files
               </h3>
-              <button
-                type="button"
-                onClick={() => onOpenWorkdocFolder(task.id)}
-                className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
-              >
-                <FolderOpen className="w-3 h-3" />
-                Reveal Folder
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              {WORKDOC_FILES.map((f) => (
+              {!task.isDraft && (
                 <button
-                  key={f.key}
                   type="button"
-                  onClick={() => onOpenWorkdocFile(task.id, f.key)}
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg border text-left hover:bg-white/5 transition-colors"
-                  style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
+                  onClick={() => onOpenWorkdocFolder(task.id)}
+                  className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
                 >
-                  <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-mono font-medium">{f.label}</div>
-                    <div className="text-[10px]" style={{ color: 'var(--fg-muted)' }}>
-                      {f.desc}
-                    </div>
-                  </div>
+                  <FolderOpen className="w-3 h-3" />
+                  Reveal Folder
                 </button>
-              ))}
+              )}
             </div>
+            {task.isDraft ? (
+              <div
+                className="rounded-lg border border-dashed px-3 py-3 text-[11px]"
+                style={{ borderColor: 'var(--border)', color: 'var(--fg-muted)' }}
+              >
+                <code>workdoc/</code> files and git worktrees will be generated when you click <strong>Execute Task</strong>.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {WORKDOC_FILES.map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => onOpenWorkdocFile(task.id, f.key)}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg border text-left hover:bg-white/5 transition-colors"
+                    style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
+                  >
+                    <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-mono font-medium">{f.label}</div>
+                      <div className="text-[10px]" style={{ color: 'var(--fg-muted)' }}>
+                        {f.desc}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
         </div>
 
