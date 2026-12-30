@@ -140,6 +140,45 @@
           "type": "boolean",
           "default": true,
           "description": "Show a notification toast when a task workspace updates its lifecycle stage in workdoc/status.json."
+        },
+        "aiTaskManager.firebase.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable live Firestore task mirroring and FCM push notifications to the Android PWA."
+        },
+        "aiTaskManager.firebase.serviceAccountPath": {
+          "type": "string",
+          "default": "~/.ai-task-manager/firebase-service-account.json",
+          "description": "Absolute path to your Firebase Admin service account JSON key (kept outside git repos)."
+        },
+        "aiTaskManager.firebase.pwaUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Deployed Firebase Hosting URL of your Android PWA (used for notification deep links)."
+        },
+        "aiTaskManager.firebase.ownerEmail": {
+          "type": "string",
+          "default": "",
+          "description": "Your Google account email allowed to access the Firebase PWA and Firestore."
+        },
+        "aiTaskManager.firebase.notifyOnStages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "blocked",
+            "under_completion",
+            "completed",
+            "pr_created",
+            "in_production"
+          ],
+          "description": "Lifecycle stages that automatically send an FCM push notification to your phone."
+        },
+        "aiTaskManager.firebase.waitIndefinitely": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep ask_user waiting indefinitely until answered from your phone or manually answered/cancelled locally."
         }
       }
     }

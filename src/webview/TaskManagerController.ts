@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ContextIndexer } from '../services/ContextIndexer';
+import { FirebaseSyncService } from '../services/FirebaseSyncService';
 import { GitWorktreeService } from '../services/GitWorktreeService';
 import { LauncherService } from '../services/LauncherService';
 import { RepoDiscoveryService } from '../services/RepoDiscoveryService';
@@ -39,6 +40,7 @@ export class TaskManagerController implements vscode.Disposable {
   private readonly provisioner = new WorkspaceProvisioner(this.gitService);
   private readonly launcher = new LauncherService();
   private readonly watcher: StatusWatcher;
+  private readonly firebaseSync: FirebaseSyncService;
 
   private readonly webviews = new Set<vscode.Webview>();
   private dashboardPanel?: vscode.WebviewPanel;
@@ -54,6 +56,49 @@ export class TaskManagerController implements vscode.Disposable {
     this.watcher = new StatusWatcher({
       onStatusUpdate: (taskId, status, checked) => this.handleWatchedStatus(taskId, status, checked),
       onSyncError: (taskId, error) => this.handleWatchError(taskId, error),
+      onPlanUpdate: (taskId, planContent) => {
+        const task = this.store.getTaskById(taskId);
+        if (task && !task.archived) {
+          void this.firebaseSync.syncPlanOnly(task, planContent);
+        }
+      },
+    });
+
+    this.firebaseSync = new FirebaseSyncService({
+      getTasks: () => this.store.getTasks(),
+      getSettings: () => this.getSettings().firebase,
+      onPhoneReplyReceived: (task, question) => {
+        vscode.window.showInformationMessage(
+          `${task.code} received a reply from your phone: ${question.response?.text || 'Option selected'}`
+        );
+        this.broadcast({
+          type: 'toast',
+          level: 'info',
+          message: `${task.code}: Phone reply saved to workdoc/inbox/${question.id}.reply.json`,
+        });
+      },
+      onPhoneNoteReceived: (task, noteText) => {
+        vscode.window.showInformationMessage(`${task.code} note from phone: ${noteText.slice(0, 80)}`);
+        this.broadcast({
+          type: 'toast',
+          level: 'info',
+          message: `${task.code}: Note from phone appended to workdoc/inbox/notes.md`,
+        });
+      },
+      onBeforePlanWrite: (taskId) => {
+        this.watcher.ignorePlanBriefly(taskId);
+      },
+      onPhonePlanUpdated: (task) => {
+        vscode.window.showInformationMessage(`${task.code}: PLAN.md updated from your phone.`);
+        this.broadcast({
+          type: 'toast',
+          level: 'info',
+          message: `${task.code}: PLAN.md updated from phone (note logged in workdoc/inbox/notes.md).`,
+        });
+      },
+      onSyncError: (message) => {
+        this.broadcast({ type: 'toast', level: 'warning', message });
+      },
     });
 
     this.statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
@@ -65,6 +110,7 @@ export class TaskManagerController implements vscode.Disposable {
       this.watcher.syncWatches(this.store.getTasks());
       this.updateStatusBar();
       this.broadcastState();
+      void this.firebaseSync.syncAllActiveTasks();
     });
     this.disposables.push({ dispose: unsubscribe });
 
@@ -83,6 +129,8 @@ export class TaskManagerController implements vscode.Disposable {
 
     this.watcher.syncWatches(this.store.getTasks());
     this.updateStatusBar();
+    this.firebaseSync.start();
+    void this.firebaseSync.syncAllActiveTasks();
 
     // Background repo discovery on activation if folder spaces are configured
     if (initialSettings.repoRoots.length > 0) {
@@ -104,6 +152,20 @@ export class TaskManagerController implements vscode.Disposable {
       autoLaunchOnCreate: cfg.get<boolean>('autoLaunchOnCreate', true),
       fetchBeforeWorktree: cfg.get<boolean>('fetchBeforeWorktree', true),
       notifyOnStageChange: cfg.get<boolean>('notifyOnStageChange', true),
+      firebase: {
+        enabled: cfg.get<boolean>('firebase.enabled', false),
+        serviceAccountPath: cfg.get<string>('firebase.serviceAccountPath', '~/.ai-task-manager/firebase-service-account.json'),
+        pwaUrl: cfg.get<string>('firebase.pwaUrl', ''),
+        ownerEmail: cfg.get<string>('firebase.ownerEmail', ''),
+        notifyOnStages: cfg.get<Task['stage'][]>('firebase.notifyOnStages', [
+          'blocked',
+          'under_completion',
+          'completed',
+          'pr_created',
+          'in_production',
+        ]),
+        waitIndefinitely: cfg.get<boolean>('firebase.waitIndefinitely', true),
+      },
     };
   }
 
@@ -252,6 +314,9 @@ export class TaskManagerController implements vscode.Disposable {
         `${next.code} moved to ${STAGE_LABELS[next.stage]}${next.statusSummary ? ` — ${next.statusSummary}` : ''}`
       );
     }
+    if (next) {
+      void this.firebaseSync.syncTask(next, true);
+    }
   }
 
   private handleWatchError(taskId: string, errorMessage: string): void {
@@ -378,6 +443,73 @@ export class TaskManagerController implements vscode.Disposable {
 
       case 'setRepoBranchOverride': {
         this.store.setBranchOverride(msg.repoId, msg.branch);
+        return;
+      }
+
+      case 'answerQuestionLocally': {
+        const task = this.store.getTaskByCode(msg.taskCode);
+        if (!task) {
+          this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: `Task ${msg.taskCode} not found.` });
+          return;
+        }
+        try {
+          await this.firebaseSync.answerQuestionLocally({
+            task,
+            questionId: msg.questionId,
+            text: msg.text,
+            selectedOptionIds: msg.selectedOptionIds,
+            approved: msg.approved,
+          });
+          this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: `Answered ${msg.questionId} locally.` });
+        } catch (err) {
+          this.post(webview, {
+            type: 'actionResult',
+            requestId: msg.requestId,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      case 'cancelQuestionLocally': {
+        const task = this.store.getTaskByCode(msg.taskCode);
+        if (!task) {
+          this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: false, error: `Task ${msg.taskCode} not found.` });
+          return;
+        }
+        try {
+          await this.firebaseSync.cancelQuestionLocally(task, msg.questionId);
+          this.post(webview, { type: 'actionResult', requestId: msg.requestId, ok: true, message: `Cancelled ${msg.questionId}.` });
+        } catch (err) {
+          this.post(webview, {
+            type: 'actionResult',
+            requestId: msg.requestId,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      case 'sendTestPush': {
+        try {
+          const res = await this.firebaseSync.sendTestPush();
+          this.post(webview, {
+            type: 'actionResult',
+            requestId: msg.requestId,
+            ok: res.failed === 0 && res.sent > 0,
+            message: `Test push sent to ${res.sent} device(s)${res.failed > 0 ? `, ${res.failed} failed` : ''}.`,
+            error: res.errors.join('; ') || (res.sent === 0 ? 'No enabled devices registered yet.' : undefined),
+          });
+        } catch (err) {
+          this.post(webview, {
+            type: 'actionResult',
+            requestId: msg.requestId,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
         return;
       }
 
@@ -680,11 +812,20 @@ export class TaskManagerController implements vscode.Disposable {
     const entries = Object.entries(partial) as Array<[keyof ExtensionSettings, ExtensionSettings[keyof ExtensionSettings]]>;
     try {
       for (const [key, value] of entries) {
-        if (value === undefined) continue;
+        if (value === undefined || key === 'firebase') continue;
         await cfg.update(key, value, vscode.ConfigurationTarget.Global);
       }
       if (partial.dataDir) {
         this.store.setDataDir(partial.dataDir);
+      }
+      if (partial.firebase) {
+        for (const [fk, fv] of Object.entries(partial.firebase)) {
+          if (fv !== undefined) {
+            await cfg.update(`firebase.${fk}`, fv, vscode.ConfigurationTarget.Global);
+          }
+        }
+        this.firebaseSync.reconfigure();
+        void this.firebaseSync.syncAllActiveTasks();
       }
       if (partial.repoRoots || partial.repoScanDepth !== undefined || partial.defaultBaseBranch) {
         void this.rescanRepos();
@@ -704,6 +845,7 @@ export class TaskManagerController implements vscode.Disposable {
 
   public dispose(): void {
     this.watcher.dispose();
+    this.firebaseSync.dispose();
     this.dashboardPanel?.dispose();
     for (const d of this.disposables) {
       d.dispose();

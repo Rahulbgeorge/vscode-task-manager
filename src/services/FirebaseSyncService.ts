@@ -1,0 +1,402 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import type {
+  AgentQuestion,
+  FirebaseSettings,
+  LifecycleStage,
+  QuestionResponse,
+  Task,
+  TaskEvent,
+} from '../types';
+import {
+  buildLocalReply,
+  generateId,
+  sanitizeTaskForSync,
+  truncateSafe,
+} from '../utils/replyUtils';
+import { STAGE_LABELS } from '../utils/taskUtils';
+import { FirebaseClient, type PushSendResult } from './FirebaseClient';
+
+export interface FirebaseSyncCallbacks {
+  getTasks: () => Task[];
+  getSettings: () => FirebaseSettings;
+  onPhoneReplyReceived: (task: Task, question: AgentQuestion) => void;
+  onPhoneNoteReceived: (task: Task, noteText: string) => void;
+  onPhonePlanUpdated?: (task: Task) => void;
+  onBeforePlanWrite?: (taskId: string) => void;
+  onSyncError?: (message: string) => void;
+}
+
+export class FirebaseSyncService {
+  private client?: FirebaseClient;
+  private loadedKeyPath?: string;
+  private pollTimer?: NodeJS.Timeout;
+  private polling = false;
+  private lastStagePushAt = new Map<string, number>();
+  private lastKnownStages = new Map<string, LifecycleStage>();
+  private seenReplyIds = new Set<string>();
+
+  constructor(private readonly callbacks: FirebaseSyncCallbacks) {}
+
+  public start(): void {
+    this.reconfigure();
+    if (!this.pollTimer) {
+      // Gentle 8s background poll for incoming phone notes / deferred replies on active tasks
+      this.pollTimer = setInterval(() => {
+        void this.pollIncoming();
+      }, 8000);
+    }
+  }
+
+  public reconfigure(): void {
+    const settings = this.callbacks.getSettings();
+    if (!settings.enabled) {
+      this.client = undefined;
+      this.loadedKeyPath = undefined;
+      return;
+    }
+
+    if (this.client && this.loadedKeyPath === settings.serviceAccountPath) {
+      return;
+    }
+
+    try {
+      this.client = FirebaseClient.fromFile(settings.serviceAccountPath);
+      this.loadedKeyPath = settings.serviceAccountPath;
+    } catch (err) {
+      this.client = undefined;
+      this.loadedKeyPath = undefined;
+      this.callbacks.onSyncError?.(
+        `Firebase sync disabled: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  public isActive(): boolean {
+    this.reconfigure();
+    return Boolean(this.client && this.callbacks.getSettings().enabled);
+  }
+
+  public getClient(): FirebaseClient | undefined {
+    this.reconfigure();
+    return this.client;
+  }
+
+  public async syncAllActiveTasks(): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    const tasks = this.callbacks.getTasks().filter((t) => !t.archived);
+    for (const task of tasks) {
+      await this.syncTask(task, false).catch(() => {});
+    }
+  }
+
+  public async syncTask(task: Task, checkStagePush = true): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    const settings = this.callbacks.getSettings();
+
+    let openQuestionCount = 0;
+    try {
+      const questions = await this.client.listQuestions(task.code);
+      openQuestionCount = questions.filter((q) => q.status === 'pending').length;
+    } catch {
+      // Continue syncing task metadata even if questions subcollection fails
+    }
+
+    const { planContent, planUpdatedAt } = this.readPlanFile(task.workspacePath);
+    const synced = sanitizeTaskForSync(task, {
+      waitingForReply: openQuestionCount > 0,
+      openQuestionCount,
+      planContent,
+      planUpdatedAt,
+    });
+    await this.client.upsertTask(synced);
+
+    const prevStage = this.lastKnownStages.get(task.code);
+    this.lastKnownStages.set(task.code, task.stage);
+
+    if (checkStagePush && prevStage && prevStage !== task.stage) {
+      const event: TaskEvent = {
+        id: generateId('evt'),
+        taskCode: task.code,
+        kind: task.stage === 'blocked' ? 'blocker' : task.stage === 'pr_created' ? 'pr_created' : 'stage_change',
+        title: `Stage changed: ${STAGE_LABELS[task.stage]}`,
+        ...(task.statusSummary ? { body: truncateSafe(task.statusSummary, 400) } : {}),
+        actor: 'task-manager',
+        meta: { from: prevStage, to: task.stage, progressPercent: task.progressPercent },
+        createdAt: new Date().toISOString(),
+      };
+      await this.client.addEvent(event).catch(() => {});
+
+      const shouldNotify = settings.notifyOnStages.includes(task.stage);
+      const isUrgent = task.stage === 'blocked';
+      const lastPush = this.lastStagePushAt.get(task.code) ?? 0;
+      if (shouldNotify && (isUrgent || Date.now() - lastPush > 30_000)) {
+        this.lastStagePushAt.set(task.code, Date.now());
+        const pushType = isUrgent ? 'blocker' : 'milestone';
+        const body = isUrgent && task.blockers.length > 0
+          ? task.blockers[0]
+          : (task.statusSummary || `${task.title} (${task.progressPercent}%)`);
+        await this.client.sendPushToDevices({
+          title: `${task.code}: ${STAGE_LABELS[task.stage]}`,
+          body,
+          taskCode: task.code,
+          type: pushType,
+          priority: isUrgent ? 'urgent' : 'normal',
+          pwaUrl: settings.pwaUrl,
+        }).catch(() => {});
+      }
+    }
+  }
+
+  public async answerQuestionLocally(params: {
+    task: Task;
+    questionId: string;
+    text?: string;
+    selectedOptionIds?: string[];
+    approved?: boolean;
+  }): Promise<QuestionResponse> {
+    const response = buildLocalReply({
+      text: params.text,
+      selectedOptionIds: params.selectedOptionIds,
+      approved: params.approved,
+    });
+
+    // 1. Always write local inbox file first so any waiting MCP server resolves immediately (0ms)
+    this.writeLocalReplyFile(params.task.workspacePath, {
+      questionId: params.questionId,
+      taskCode: params.task.code,
+      status: 'answered',
+      response,
+    });
+
+    // 2. Sync to Firestore so the Android phone PWA clears the pending badge immediately
+    if (this.isActive() && this.client) {
+      const now = new Date().toISOString();
+      await this.client.setDoc(
+        `tasks/${params.task.code}/questions/${params.questionId}`,
+        {
+          status: 'answered',
+          response,
+          updatedAt: now,
+        },
+        true
+      );
+      await this.client.addEvent({
+        id: generateId('evt'),
+        taskCode: params.task.code,
+        kind: 'reply',
+        title: 'Answered locally from system',
+        ...(response.text ? { body: truncateSafe(response.text, 400) } : {}),
+        actor: 'user',
+        meta: { questionId: params.questionId, source: 'local' },
+        createdAt: now,
+      }).catch(() => {});
+      await this.syncTask(params.task, false).catch(() => {});
+    }
+
+    return response;
+  }
+
+  public async cancelQuestionLocally(task: Task, questionId: string): Promise<void> {
+    const now = new Date().toISOString();
+    this.writeLocalReplyFile(task.workspacePath, {
+      questionId,
+      taskCode: task.code,
+      status: 'cancelled',
+      response: {
+        answeredByDeviceId: 'local-system',
+        source: 'local',
+        answeredAt: now,
+      },
+    });
+
+    if (this.isActive() && this.client) {
+      await this.client.setDoc(
+        `tasks/${task.code}/questions/${questionId}`,
+        {
+          status: 'cancelled',
+          updatedAt: now,
+        },
+        true
+      );
+      await this.syncTask(task, false).catch(() => {});
+    }
+  }
+
+  public async sendTestPush(): Promise<PushSendResult> {
+    const client = this.getClient();
+    if (!client) {
+      throw new Error('Firebase sync is not enabled or service account key is missing.');
+    }
+    const settings = this.callbacks.getSettings();
+    return client.sendPushToDevices({
+      title: 'AI Task Manager Connected',
+      body: 'Your Android phone is ready to receive AI follow-up questions.',
+      taskCode: 'TEST',
+      type: 'test',
+      priority: 'high',
+      pwaUrl: settings.pwaUrl,
+    });
+  }
+
+  private async pollIncoming(): Promise<void> {
+    if (this.polling || !this.isActive() || !this.client) return;
+    this.polling = true;
+
+    try {
+      const activeTasks = this.callbacks.getTasks().filter((t) => !t.archived);
+      for (const task of activeTasks) {
+        await this.pollTaskCommands(task);
+        await this.pollTaskReplies(task);
+      }
+    } catch {
+      // Transient network failures are ignored until next poll cycle
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  public async syncPlanOnly(task: Task, planContent: string): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    await this.client.setDoc(
+      `tasks/${task.code}`,
+      {
+        planContent: truncateSafe(planContent, 50_000),
+        planUpdatedAt: new Date().toISOString(),
+        lastSyncedAt: new Date().toISOString(),
+      },
+      true
+    );
+  }
+
+  private readPlanFile(workspacePath: string): { planContent?: string; planUpdatedAt?: string } {
+    const planPath = path.join(workspacePath, 'workdoc', 'PLAN.md');
+    if (!fs.existsSync(planPath)) return {};
+    try {
+      const stat = fs.statSync(planPath);
+      const planContent = fs.readFileSync(planPath, 'utf8');
+      return { planContent, planUpdatedAt: stat.mtime.toISOString() };
+    } catch {
+      return {};
+    }
+  }
+
+  private writePlanFileAtomic(workspacePath: string, content: string): void {
+    const workdocDir = path.join(workspacePath, 'workdoc');
+    fs.mkdirSync(workdocDir, { recursive: true });
+    const planPath = path.join(workdocDir, 'PLAN.md');
+    const tmp = `${planPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, planPath);
+  }
+
+  private async pollTaskCommands(task: Task): Promise<void> {
+    if (!this.client) return;
+    const commands = await this.client.listCommands(task.code);
+    for (const cmd of commands) {
+      if (cmd.status !== 'queued') continue;
+      try {
+        if (cmd.kind === 'user_note' && cmd.payload?.text) {
+          this.appendNoteFile(task.workspacePath, task.code, cmd.payload.text);
+          await this.client.addEvent({
+            id: generateId('evt'),
+            taskCode: task.code,
+            kind: 'user_note',
+            title: 'Note from phone',
+            body: truncateSafe(cmd.payload.text, 500),
+            actor: 'user',
+            createdAt: new Date().toISOString(),
+          });
+          this.callbacks.onPhoneNoteReceived(task, cmd.payload.text);
+        } else if (cmd.kind === 'update_plan' && typeof cmd.payload?.text === 'string') {
+          this.callbacks.onBeforePlanWrite?.(task.id);
+          this.writePlanFileAtomic(task.workspacePath, cmd.payload.text);
+          this.appendNoteFile(
+            task.workspacePath,
+            task.code,
+            'PLAN.md was updated remotely from your Android phone. Please re-read workdoc/PLAN.md before proceeding.'
+          );
+          await this.client.setDoc(
+            `tasks/${task.code}`,
+            {
+              planContent: truncateSafe(cmd.payload.text, 50_000),
+              planUpdatedAt: new Date().toISOString(),
+            },
+            true
+          );
+          await this.client.addEvent({
+            id: generateId('evt'),
+            taskCode: task.code,
+            kind: 'milestone',
+            title: 'PLAN.md updated from phone',
+            actor: 'user',
+            createdAt: new Date().toISOString(),
+          });
+          this.callbacks.onPhonePlanUpdated?.(task);
+        } else if (cmd.kind === 'cancel_question' && cmd.payload?.questionId) {
+          await this.cancelQuestionLocally(task, cmd.payload.questionId);
+        }
+        await this.client.markCommandProcessed(task.code, cmd.id, 'processed');
+      } catch {
+        await this.client.markCommandProcessed(task.code, cmd.id, 'failed').catch(() => {});
+      }
+    }
+  }
+
+  private async pollTaskReplies(task: Task): Promise<void> {
+    if (!this.client) return;
+    const questions = await this.client.listQuestions(task.code);
+    for (const q of questions) {
+      if (q.status !== 'answered' || !q.response || q.response.source !== 'phone') continue;
+      if (this.seenReplyIds.has(q.id)) continue;
+
+      const replyPath = path.join(task.workspacePath, 'workdoc', 'inbox', `${q.id}.reply.json`);
+      if (fs.existsSync(replyPath)) {
+        this.seenReplyIds.add(q.id);
+        continue;
+      }
+
+      this.seenReplyIds.add(q.id);
+      this.writeLocalReplyFile(task.workspacePath, {
+        questionId: q.id,
+        taskCode: task.code,
+        status: 'answered',
+        response: q.response,
+      });
+      this.callbacks.onPhoneReplyReceived(task, q);
+    }
+  }
+
+  private writeLocalReplyFile(
+    workspacePath: string,
+    payload: {
+      questionId: string;
+      taskCode: string;
+      status: 'answered' | 'cancelled';
+      response: QuestionResponse;
+    }
+  ): void {
+    const inboxDir = path.join(workspacePath, 'workdoc', 'inbox');
+    fs.mkdirSync(inboxDir, { recursive: true });
+    const target = path.join(inboxDir, `${payload.questionId}.reply.json`);
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, target);
+  }
+
+  private appendNoteFile(workspacePath: string, taskCode: string, text: string): void {
+    const inboxDir = path.join(workspacePath, 'workdoc', 'inbox');
+    fs.mkdirSync(inboxDir, { recursive: true });
+    const notesPath = path.join(inboxDir, 'notes.md');
+    const stamp = new Date().toISOString();
+    const entry = `\n## ${stamp} (from phone — ${taskCode})\n${text.trim()}\n`;
+    fs.appendFileSync(notesPath, entry, 'utf8');
+  }
+
+  public dispose(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = undefined;
+    }
+  }
+}

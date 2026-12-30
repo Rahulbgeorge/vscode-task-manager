@@ -3,3 +3,8 @@ dist/
 dist-test/
 *.vsix
 .DS_Store
+.firebase/
+.env.local
+.env.*.local
+*firebase-adminsdk*.json
+firebase-service-account.json

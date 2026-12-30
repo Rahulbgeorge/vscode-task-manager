@@ -79,6 +79,13 @@ Current template:
 ${JSON.stringify(initialStatus, null, 2)}
 \`\`\`
 
+## Asking the User (Phone Reply Support via FCM + Firestore)
+When you need clarification, confirmation, or approval from the user:
+- **Preferred (MCP)**: Call \`ask_user\` with \`taskCode: "${task.code}"\`, \`prompt\`, optional \`type\` (\`text | single_choice | multi_choice | approval\`), and \`options\`. It immediately pushes an FCM notification to the user's Android phone and **waits indefinitely** until answered from the phone or locally via \`workdoc/inbox/<questionId>.reply.json\`.
+- **Non-blocking updates (MCP)**: Call \`notify_user\` for milestone/blocker alerts or \`sync_task_status\` to update \`workdoc/status.json\` and mirror to Firestore.
+- **Check incoming notes**: Call \`list_task_notes\` (or read \`workdoc/inbox/notes.md\`) for ad-hoc instructions sent from the phone.
+- **Without MCP (CLI fallback)**: Run \`node <extension>/dist/cli-ask.js --task ${task.code} --prompt "..."\`.
+
 ## Quick Start Check
 Before editing repository code:
 - Confirm you are working inside \`${task.code}_<repo_name>/\` on branch \`${task.branchName}\`.

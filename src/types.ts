@@ -97,6 +97,15 @@ export interface Task {
   lastSyncedAt?: string;
 }
 
+export interface FirebaseSettings {
+  enabled: boolean;
+  serviceAccountPath: string;
+  pwaUrl: string;
+  ownerEmail: string;
+  notifyOnStages: LifecycleStage[];
+  waitIndefinitely: boolean;
+}
+
 export interface ExtensionSettings {
   repoRoots: string[];
   repoScanDepth: number;
@@ -109,6 +118,99 @@ export interface ExtensionSettings {
   autoLaunchOnCreate: boolean;
   fetchBeforeWorktree: boolean;
   notifyOnStageChange: boolean;
+  firebase: FirebaseSettings;
+}
+
+export type QuestionType = 'text' | 'single_choice' | 'multi_choice' | 'approval';
+export type QuestionStatus = 'pending' | 'answered' | 'cancelled';
+
+export interface QuestionOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface QuestionResponse {
+  selectedOptionIds?: string[];
+  approved?: boolean;
+  text?: string;
+  answeredByDeviceId: string;
+  source: 'phone' | 'local';
+  answeredAt: string;
+}
+
+export interface AgentQuestion {
+  id: string;
+  taskCode: string;
+  type: QuestionType;
+  prompt: string;
+  contextSummary?: string;
+  options?: QuestionOption[];
+  priority: 'normal' | 'high' | 'urgent';
+  status: QuestionStatus;
+  response?: QuestionResponse;
+  source: 'mcp' | 'cli' | 'extension';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncedTask {
+  code: string;
+  title: string;
+  descriptionSummary: string;
+  priority: Priority;
+  stage: LifecycleStage;
+  checked: boolean;
+  progressPercent: number;
+  statusSummary: string;
+  repoNames: string[];
+  branchName: string;
+  prUrls: string[];
+  blockers: string[];
+  waitingForReply: boolean;
+  openQuestionCount: number;
+  lastAgentMessage?: string;
+  planContent?: string;
+  planUpdatedAt?: string;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastSyncedAt: string;
+}
+
+export interface TaskEvent {
+  id: string;
+  taskCode: string;
+  kind: 'stage_change' | 'milestone' | 'blocker' | 'pr_created' | 'question' | 'reply' | 'user_note' | 'system';
+  title: string;
+  body?: string;
+  actor: 'agent' | 'user' | 'task-manager';
+  meta?: Record<string, string | number | boolean>;
+  createdAt: string;
+}
+
+export interface TaskCommand {
+  id: string;
+  taskCode: string;
+  kind: 'user_note' | 'update_plan' | 'cancel_question' | 'request_status_refresh' | 'update_stage';
+  payload: {
+    text?: string;
+    questionId?: string;
+    stage?: LifecycleStage;
+  };
+  status: 'queued' | 'processed' | 'failed';
+  createdAt: string;
+  processedAt?: string;
+}
+
+export interface RegisteredDevice {
+  deviceId: string;
+  label: string;
+  platform: 'android' | 'ios_pwa' | 'desktop_web';
+  fcmToken: string;
+  enabled: boolean;
+  lastSeenAt: string;
+  createdAt: string;
 }
 
 export interface MentionItem {
@@ -191,6 +293,9 @@ export type ClientMessage =
   | { type: 'setRepoBranchOverride'; repoId: string; branch: string }
   | { type: 'saveProject'; requestId: string; project: { id?: string; name: string; repoIds: string[] } }
   | { type: 'deleteProject'; requestId: string; projectId: string }
+  | { type: 'answerQuestionLocally'; requestId: string; taskCode: string; questionId: string; text: string; selectedOptionIds?: string[]; approved?: boolean }
+  | { type: 'cancelQuestionLocally'; requestId: string; taskCode: string; questionId: string }
+  | { type: 'sendTestPush'; requestId: string }
   | { type: 'openDashboard' };
 
 // Extension Host -> Webview messages
