@@ -2,6 +2,9 @@ import * as crypto from 'crypto';
 import type {
   AgentQuestion,
   DiscoveredRepo,
+  HostDevice,
+  HostSyncedRepo,
+  HostSyncedWorkspace,
   PlanExecutionState,
   Project,
   QuestionOption,
@@ -99,6 +102,8 @@ export function sanitizeTaskForSync(
     planUpdatedAt?: string;
     planExecution?: PlanExecutionState;
     workspaceGroupName?: string;
+    hostDeviceId?: string;
+    hostDeviceName?: string;
   }
 ): SyncedTask {
   const now = new Date().toISOString();
@@ -115,6 +120,9 @@ export function sanitizeTaskForSync(
     branchName: task.branchName,
     ...(task.projectId ? { projectId: task.projectId } : {}),
     ...(extra?.workspaceGroupName ? { workspaceGroupName: truncateSafe(extra.workspaceGroupName, 120) } : {}),
+    ...(extra?.hostDeviceId ? { hostDeviceId: extra.hostDeviceId } : {}),
+    ...(extra?.hostDeviceName ? { hostDeviceName: truncateSafe(extra.hostDeviceName, 120) } : {}),
+    ...(task.isDraft ? { isDraft: true } : { isDraft: false }),
     prUrls: task.prUrls,
     blockers: task.blockers.map((b) => truncateSafe(b, 500)),
     waitingForReply: extra?.waitingForReply ?? false,
@@ -135,7 +143,8 @@ export function sanitizeTaskForSync(
 export function sanitizeWorkspaceGroupForSync(
   project: Project,
   discoveredRepos: DiscoveredRepo[],
-  branchOverrides: Record<string, string> = {}
+  branchOverrides: Record<string, string> = {},
+  hostInfo?: { hostId: string; name: string }
 ): SyncedWorkspaceGroup {
   const repoById = new Map(discoveredRepos.map((r) => [r.id, r]));
   const repos: WorkspaceGroupRepo[] = [];
@@ -171,9 +180,59 @@ export function sanitizeWorkspaceGroupForSync(
     repoIds: [...project.repoIds],
     repoNames,
     repos,
+    ...(hostInfo?.hostId ? { hostDeviceId: hostInfo.hostId } : {}),
+    ...(hostInfo?.name ? { hostDeviceName: truncateSafe(hostInfo.name, 120) } : {}),
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
     lastSyncedAt: new Date().toISOString(),
+  };
+}
+
+export function sanitizeHostDeviceForSync(params: {
+  hostId: string;
+  name: string;
+  hostname: string;
+  platform: string;
+  repos: DiscoveredRepo[];
+  projects: Project[];
+  branchOverrides?: Record<string, string>;
+}): HostDevice {
+  const overrides = params.branchOverrides ?? {};
+  const repoById = new Map(params.repos.map((r) => [r.id, r]));
+  const now = new Date().toISOString();
+
+  const syncedRepos: HostSyncedRepo[] = params.repos.map((r) => ({
+    id: r.id,
+    name: r.name,
+    baseBranch: overrides[r.id] || r.baseBranch,
+    ...(r.remoteName ? { remoteName: r.remoteName } : {}),
+    ...(r.relativeGroup ? { relativeGroup: r.relativeGroup } : {}),
+  }));
+
+  const syncedWorkspaces: HostSyncedWorkspace[] = params.projects.map((p) => {
+    const repoNames = p.repoIds.map((rid) => {
+      const found = repoById.get(rid);
+      if (found) return found.name;
+      return rid.split(/[/\\]/).filter(Boolean).pop() || rid;
+    });
+    return {
+      id: p.id,
+      name: truncateSafe(p.name, 120),
+      ...(p.description?.trim() ? { description: truncateSafe(p.description, 500) } : {}),
+      repoIds: [...p.repoIds],
+      repoNames,
+    };
+  });
+
+  return {
+    hostId: params.hostId,
+    name: truncateSafe(params.name, 120),
+    hostname: truncateSafe(params.hostname, 120),
+    platform: params.platform,
+    repos: syncedRepos,
+    workspaces: syncedWorkspaces,
+    lastSeenAt: now,
+    updatedAt: now,
   };
 }
 
