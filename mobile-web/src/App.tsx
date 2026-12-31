@@ -19,12 +19,19 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Laptop,
   LogOut,
   MessageSquare,
   Play,
+  Plus,
   Save,
   Send,
 } from 'lucide-react';
+import {
+  CreateTaskSheet,
+  type HostDevice,
+  type RemoteTaskRequest,
+} from './CreateTaskSheet';
 import {
   AttachmentStrip,
   ImageDropButton,
@@ -92,6 +99,9 @@ interface SyncedTask {
   branchName: string;
   projectId?: string;
   workspaceGroupName?: string;
+  hostDeviceId?: string;
+  hostDeviceName?: string;
+  isDraft?: boolean;
   prUrls: string[];
   blockers: string[];
   waitingForReply: boolean;
@@ -162,11 +172,24 @@ const STAGE_LABEL: Record<LifecycleStage, string> = {
   blocked: 'blocked',
 };
 
+const STAGE_PROGRESS: Record<LifecycleStage, number> = {
+  created: 0,
+  in_progress: 35,
+  under_completion: 75,
+  pr_created: 90,
+  completed: 100,
+  in_production: 100,
+  blocked: 0,
+};
+
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [tasks, setTasks] = useState<SyncedTask[]>([]);
   const [workspaceGroups, setWorkspaceGroups] = useState<SyncedWorkspaceGroup[]>([]);
+  const [hostDevices, setHostDevices] = useState<HostDevice[]>([]);
+  const [recentRequests, setRecentRequests] = useState<RemoteTaskRequest[]>([]);
+  const [createOpen, setCreateOpen] = useState(false);
   const [filter, setFilter] = useState<'all' | 'reply' | 'blocked' | 'done' | 'workspaces'>('all');
   const [selectedStages, setSelectedStages] = useState<Set<LifecycleStage>>(
     () => new Set(ALL_STAGES)
@@ -209,11 +232,39 @@ export function App() {
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
       setWorkspaceGroups(groups);
     });
+    const unsubHosts = onSnapshot(collection(db, 'hostDevices'), (snap) => {
+      const hosts = snap.docs
+        .map((d) => d.data() as HostDevice)
+        .sort((a, b) => (b.lastSeenAt || '').localeCompare(a.lastSeenAt || ''));
+      setHostDevices(hosts);
+    });
     return () => {
       unsub();
       unsubWg();
+      unsubHosts();
     };
   }, [user]);
+
+  useEffect(() => {
+    if (!db || !user || recentRequests.length === 0) return;
+    const queued = recentRequests.filter((r) => r.status === 'queued');
+    if (queued.length === 0) return;
+    const unsubs = queued.map((req) =>
+      onSnapshot(
+        doc(db!, 'hostDevices', req.targetHostId, 'taskRequests', req.id),
+        (snap) => {
+          if (!snap.exists()) return;
+          const updated = snap.data() as RemoteTaskRequest;
+          setRecentRequests((prev) =>
+            prev.map((item) => (item.id === updated.id ? updated : item))
+          );
+        }
+      )
+    );
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [user, recentRequests]);
 
   const stageCounts = useMemo(() => {
     const map: Record<LifecycleStage, number> = {
@@ -344,6 +395,14 @@ export function App() {
         </div>
         <div className="flex items-center gap-2">
           <button
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition"
+            title="New Task"
+          >
+            <Plus className="w-4 h-4" />
+            <span className="hidden sm:inline">New Task</span>
+          </button>
+          <button
             onClick={async () => {
               const res = await registerAndroidPushToken('Android Phone');
               setPushStatus(res.message);
@@ -368,6 +427,58 @@ export function App() {
           {pushStatus}
         </div>
       )}
+
+      {recentRequests.length > 0 && (
+        <div className="mx-4 mt-3 space-y-2">
+          {recentRequests.map((req) => (
+            <div
+              key={req.id}
+              className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                req.status === 'failed'
+                  ? 'bg-rose-500/10 border-rose-500/40 text-rose-200'
+                  : req.status === 'processed'
+                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                  : 'bg-sky-500/10 border-sky-500/40 text-sky-200'
+              }`}
+            >
+              <div className="min-w-0">
+                <span className="font-mono font-bold mr-1.5">{req.code}</span>
+                {req.status === 'queued' && (
+                  <span>
+                    Queued {req.mode} task on {req.targetHostName || 'device'}…
+                  </span>
+                )}
+                {req.status === 'processed' && (
+                  <span>
+                    Created {req.mode} task on {req.targetHostName || 'device'}.
+                  </span>
+                )}
+                {req.status === 'failed' && (
+                  <span>Failed: {req.error || 'Unknown error'}</span>
+                )}
+              </div>
+              {req.status !== 'queued' && (
+                <button
+                  onClick={() =>
+                    setRecentRequests((prev) => prev.filter((item) => item.id !== req.id))
+                  }
+                  className="text-[11px] opacity-80 hover:opacity-100 underline shrink-0"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <CreateTaskSheet
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        hostDevices={hostDevices}
+        existingCodes={tasks.map((t) => t.code)}
+        onCreated={(req) => setRecentRequests((prev) => [req, ...prev])}
+      />
 
       <div className="px-4 py-3 flex gap-2 overflow-x-auto">
         {([
@@ -496,9 +607,19 @@ export function App() {
                   <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
                     {task.priority}
                   </span>
+                  {task.isDraft && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 font-medium">
+                      Draft
+                    </span>
+                  )}
                   {task.workspaceGroupName && (
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300">
                       {task.workspaceGroupName}
+                    </span>
+                  )}
+                  {task.hostDeviceName && (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400">
+                      <Laptop className="w-2.5 h-2.5" /> {task.hostDeviceName}
                     </span>
                   )}
                   {task.waitingForReply && (
@@ -538,6 +659,8 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
   const [noteDragOver, setNoteDragOver] = useState(false);
   const [noteError, setNoteError] = useState('');
   const [previewImg, setPreviewImg] = useState<ReplyAttachment | null>(null);
+  const [stageUpdating, setStageUpdating] = useState(false);
+  const [stageFeedback, setStageFeedback] = useState('');
 
   useEffect(() => {
     if (!db) return;
@@ -559,6 +682,33 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
     () => questions.find((q) => q.status === 'pending' && q.type === 'approval') ?? null,
     [questions]
   );
+
+  async function changeStage(nextStage: LifecycleStage) {
+    if (!db || nextStage === task.stage) return;
+    setStageUpdating(true);
+    setStageFeedback('');
+    try {
+      const now = new Date().toISOString();
+      const cmdId = `cmd_stage_${Date.now()}`;
+      await setDoc(doc(db, 'tasks', task.code, 'commands', cmdId), {
+        id: cmdId,
+        taskCode: task.code,
+        kind: 'update_stage',
+        payload: { stage: nextStage },
+        status: 'queued',
+        createdAt: now,
+      });
+      await updateDoc(doc(db, 'tasks', task.code), {
+        stage: nextStage,
+        checked: nextStage === 'completed' || nextStage === 'in_production',
+        progressPercent: STAGE_PROGRESS[nextStage],
+        updatedAt: now,
+      });
+      setStageFeedback(`Status changed to ${STAGE_LABEL[nextStage]}.`);
+    } finally {
+      setStageUpdating(false);
+    }
+  }
 
   async function sendNote() {
     if (!db || (!note.trim() && noteAttachments.length === 0)) return;
@@ -597,15 +747,41 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
           <ArrowLeft className="w-4 h-4" />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="font-mono text-xs font-bold text-sky-400">{task.code}</span>
             <span className={`text-[11px] px-2 py-0.5 rounded-full ${STAGE_BADGE[task.stage]}`}>
               {STAGE_LABEL[task.stage]}
             </span>
+            {task.isDraft && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                Draft
+              </span>
+            )}
           </div>
           <h2 className="text-sm font-semibold truncate">{task.title}</h2>
         </div>
       </header>
+
+      <div className="px-4 py-2 border-b border-slate-800/80 bg-slate-900/40 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[11px] text-slate-400 shrink-0">Status:</span>
+          <select
+            value={task.stage}
+            disabled={stageUpdating}
+            onChange={(e) => void changeStage(e.target.value as LifecycleStage)}
+            className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-100 outline-none focus:border-sky-500 disabled:opacity-50"
+          >
+            {ALL_STAGES.map((stage) => (
+              <option key={stage} value={stage}>
+                {STAGE_LABEL[stage]}
+              </option>
+            ))}
+          </select>
+        </div>
+        {stageFeedback && (
+          <span className="text-[11px] text-emerald-400 truncate">{stageFeedback}</span>
+        )}
+      </div>
 
       <div className="px-4 py-2 border-b border-slate-800 flex gap-2 overflow-x-auto bg-slate-950/70">
         <button

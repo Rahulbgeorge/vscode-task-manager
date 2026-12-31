@@ -3,7 +3,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import type {
   AgentQuestion,
+  HostDevice,
   RegisteredDevice,
+  RemoteTaskRequest,
   SyncedTask,
   SyncedWorkspaceGroup,
   TaskCommand,
@@ -208,6 +210,26 @@ export class FirebaseClient {
 
   public async listWorkspaceGroups(): Promise<SyncedWorkspaceGroup[]> {
     return this.listCollection<SyncedWorkspaceGroup>('workspaceGroups');
+  }
+
+  public async upsertHostDevice(host: HostDevice): Promise<void> {
+    await this.setDoc(`hostDevices/${host.hostId}`, host as unknown as Record<string, unknown>, true);
+  }
+
+  public async listTaskRequests(hostId: string): Promise<RemoteTaskRequest[]> {
+    return this.listCollection<RemoteTaskRequest>(`hostDevices/${hostId}/taskRequests`);
+  }
+
+  public async updateTaskRequest(
+    hostId: string,
+    requestId: string,
+    patch: Partial<RemoteTaskRequest>
+  ): Promise<void> {
+    await this.setDoc(
+      `hostDevices/${hostId}/taskRequests/${requestId}`,
+      patch as unknown as Record<string, unknown>,
+      true
+    );
   }
 
   public async upsertQuestion(question: AgentQuestion): Promise<void> {

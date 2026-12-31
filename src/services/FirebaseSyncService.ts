@@ -7,6 +7,7 @@ import type {
   LifecycleStage,
   Project,
   QuestionResponse,
+  RemoteTaskRequest,
   ReplyAttachment,
   RepoBranchOverride,
   Task,
@@ -19,22 +20,33 @@ import {
 import {
   buildLocalReply,
   generateId,
+  sanitizeHostDeviceForSync,
   sanitizeTaskForSync,
   sanitizeWorkspaceGroupForSync,
   truncateSafe,
 } from '../utils/replyUtils';
-import { STAGE_LABELS } from '../utils/taskUtils';
+import { STAGE_LABELS, isValidStage } from '../utils/taskUtils';
 import { FirebaseClient, type PushSendResult } from './FirebaseClient';
+
+export interface HostDeviceIdentity {
+  hostId: string;
+  name: string;
+  hostname: string;
+  platform: string;
+}
 
 export interface FirebaseSyncCallbacks {
   getTasks: () => Task[];
   getProjects?: () => Project[];
   getRepos?: () => DiscoveredRepo[];
   getBranchOverrides?: () => RepoBranchOverride;
+  getHostInfo?: () => HostDeviceIdentity;
   getSettings: () => FirebaseSettings;
   onPhoneReplyReceived: (task: Task, question: AgentQuestion) => void;
   onPhoneNoteReceived: (task: Task, noteText: string) => void;
   onPhonePlanUpdated?: (task: Task) => void;
+  onPhoneStageUpdated?: (task: Task, stage: LifecycleStage) => void;
+  onRemoteTaskRequest?: (request: RemoteTaskRequest) => Promise<{ ok: boolean; taskCode?: string; error?: string }>;
   onPlanExecutionDecision?: (task: Task, approved: boolean, feedback?: string, attachmentPaths?: string[]) => void;
   onBeforePlanWrite?: (taskId: string) => void;
   onSyncError?: (message: string) => void;
@@ -48,6 +60,7 @@ export class FirebaseSyncService {
   private lastStagePushAt = new Map<string, number>();
   private lastKnownStages = new Map<string, LifecycleStage>();
   private seenReplyIds = new Set<string>();
+  private lastHostHeartbeatAt = 0;
 
   constructor(private readonly callbacks: FirebaseSyncCallbacks) {}
 
@@ -97,11 +110,29 @@ export class FirebaseSyncService {
 
   public async syncAllActiveTasks(): Promise<void> {
     if (!this.isActive() || !this.client) return;
+    await this.syncHostDevice().catch(() => {});
     await this.syncAllWorkspaceGroups().catch(() => {});
     const tasks = this.callbacks.getTasks().filter((t) => !t.archived);
     for (const task of tasks) {
       await this.syncTask(task, false).catch(() => {});
     }
+  }
+
+  public async syncHostDevice(): Promise<void> {
+    if (!this.isActive() || !this.client) return;
+    const hostInfo = this.callbacks.getHostInfo?.();
+    if (!hostInfo) return;
+    const hostDoc = sanitizeHostDeviceForSync({
+      hostId: hostInfo.hostId,
+      name: hostInfo.name,
+      hostname: hostInfo.hostname,
+      platform: hostInfo.platform,
+      repos: this.callbacks.getRepos?.() ?? [],
+      projects: this.callbacks.getProjects?.() ?? [],
+      branchOverrides: this.callbacks.getBranchOverrides?.() ?? {},
+    });
+    await this.client.upsertHostDevice(hostDoc);
+    this.lastHostHeartbeatAt = Date.now();
   }
 
   public async syncAllWorkspaceGroups(): Promise<void> {
@@ -116,7 +147,13 @@ export class FirebaseSyncService {
     if (!this.isActive() || !this.client) return;
     const repos = this.callbacks.getRepos?.() ?? [];
     const branchOverrides = this.callbacks.getBranchOverrides?.() ?? {};
-    const synced = sanitizeWorkspaceGroupForSync(project, repos, branchOverrides);
+    const hostInfo = this.callbacks.getHostInfo?.();
+    const synced = sanitizeWorkspaceGroupForSync(
+      project,
+      repos,
+      branchOverrides,
+      hostInfo ? { hostId: hostInfo.hostId, name: hostInfo.name } : undefined
+    );
     await this.client.upsertWorkspaceGroup(synced);
   }
 
@@ -142,6 +179,7 @@ export class FirebaseSyncService {
     const workspaceGroupName = task.projectId
       ? this.callbacks.getProjects?.().find((p) => p.id === task.projectId)?.name
       : undefined;
+    const hostInfo = this.callbacks.getHostInfo?.();
     const synced = sanitizeTaskForSync(task, {
       waitingForReply: openQuestionCount > 0,
       openQuestionCount,
@@ -150,6 +188,7 @@ export class FirebaseSyncService {
       planContent,
       planUpdatedAt,
       workspaceGroupName,
+      ...(hostInfo ? { hostDeviceId: hostInfo.hostId, hostDeviceName: hostInfo.name } : {}),
     });
     await this.client.upsertTask(synced);
 
@@ -286,6 +325,14 @@ export class FirebaseSyncService {
     this.polling = true;
 
     try {
+      // Refresh host heartbeat every 60s so mobile web knows this device is online
+      if (Date.now() - this.lastHostHeartbeatAt > 60_000) {
+        await this.syncHostDevice().catch(() => {});
+      }
+
+      // Poll incoming create-task requests targeted at this host machine
+      await this.pollHostTaskRequests();
+
       const activeTasks = this.callbacks.getTasks().filter((t) => !t.archived);
       for (const task of activeTasks) {
         await this.pollTaskCommands(task);
@@ -295,6 +342,32 @@ export class FirebaseSyncService {
       // Transient network failures are ignored until next poll cycle
     } finally {
       this.polling = false;
+    }
+  }
+
+  private async pollHostTaskRequests(): Promise<void> {
+    if (!this.client || !this.callbacks.onRemoteTaskRequest) return;
+    const hostInfo = this.callbacks.getHostInfo?.();
+    if (!hostInfo) return;
+
+    const requests = await this.client.listTaskRequests(hostInfo.hostId);
+    for (const req of requests) {
+      if (req.status !== 'queued') continue;
+      try {
+        const result = await this.callbacks.onRemoteTaskRequest(req);
+        await this.client.updateTaskRequest(hostInfo.hostId, req.id, {
+          status: result.ok ? 'processed' : 'failed',
+          ...(result.taskCode ? { taskCode: result.taskCode } : {}),
+          ...(result.error ? { error: truncateSafe(result.error, 500) } : {}),
+          processedAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        await this.client.updateTaskRequest(hostInfo.hostId, req.id, {
+          status: 'failed',
+          error: truncateSafe(err instanceof Error ? err.message : String(err), 500),
+          processedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
     }
   }
 
@@ -442,6 +515,8 @@ export class FirebaseSyncService {
           this.callbacks.onPhonePlanUpdated?.(task);
         } else if (cmd.kind === 'cancel_question' && cmd.payload?.questionId) {
           await this.cancelQuestionLocally(task, cmd.payload.questionId);
+        } else if (cmd.kind === 'update_stage' && isValidStage(cmd.payload?.stage)) {
+          this.callbacks.onPhoneStageUpdated?.(task, cmd.payload.stage);
         }
         await this.client.markCommandProcessed(task.code, cmd.id, 'processed');
       } catch {

@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ContextIndexer } from '../services/ContextIndexer';
-import { FirebaseSyncService } from '../services/FirebaseSyncService';
+import { FirebaseSyncService, type HostDeviceIdentity } from '../services/FirebaseSyncService';
 import { GitWorktreeService } from '../services/GitWorktreeService';
 import { LauncherService } from '../services/LauncherService';
 import { PullRequestService } from '../services/PullRequestService';
@@ -20,8 +20,11 @@ import type {
   EditorChoice,
   ExtensionSettings,
   HostMessage,
+  LifecycleStage,
   Project,
+  RemoteTaskRequest,
   Task,
+  TaskRepoRef,
   WorkspaceStatusFile,
 } from '../types';
 import {
@@ -45,6 +48,7 @@ export class TaskManagerController implements vscode.Disposable {
   private readonly launcher = new LauncherService();
   private readonly watcher: StatusWatcher;
   private readonly firebaseSync: FirebaseSyncService;
+  private hostIdentity?: HostDeviceIdentity;
 
   private readonly webviews = new Set<vscode.Webview>();
   private dashboardPanel?: vscode.WebviewPanel;
@@ -79,6 +83,7 @@ export class TaskManagerController implements vscode.Disposable {
       getProjects: () => this.store.getProjects(),
       getRepos: () => this.store.getRepos(),
       getBranchOverrides: () => this.store.getBranchOverrides(),
+      getHostInfo: () => this.getOrCreateHostIdentity(),
       getSettings: () => this.getSettings().firebase,
       onPhoneReplyReceived: (task, question) => {
         vscode.window.showInformationMessage(
@@ -108,6 +113,12 @@ export class TaskManagerController implements vscode.Disposable {
           level: 'info',
           message: `${task.code}: PLAN.md updated from phone (note logged in workdoc/inbox/notes.md).`,
         });
+      },
+      onPhoneStageUpdated: (task, stage) => {
+        this.handleRemoteStageUpdate(task, stage);
+      },
+      onRemoteTaskRequest: async (request) => {
+        return this.handleRemoteTaskRequest(request);
       },
       onPlanExecutionDecision: (task, approved, feedback) => {
         const label = approved ? 'Plan execution approved' : 'Plan feedback received';
@@ -588,45 +599,189 @@ export class TaskManagerController implements vscode.Disposable {
     }
   }
 
+  private getOrCreateHostIdentity(): HostDeviceIdentity {
+    if (this.hostIdentity) return this.hostIdentity;
+    const identityFile = path.join(this.store.getDataDir(), 'host-device.json');
+    const hostname = os.hostname() || 'desktop';
+    const platform = process.platform;
+    try {
+      if (fs.existsSync(identityFile)) {
+        const parsed = JSON.parse(fs.readFileSync(identityFile, 'utf8')) as Partial<HostDeviceIdentity>;
+        if (parsed.hostId && typeof parsed.hostId === 'string') {
+          this.hostIdentity = {
+            hostId: parsed.hostId,
+            name: parsed.name?.trim() || hostname,
+            hostname: parsed.hostname?.trim() || hostname,
+            platform: parsed.platform?.trim() || platform,
+          };
+          return this.hostIdentity;
+        }
+      }
+    } catch {
+      // Regenerate below if file is unreadable/corrupt
+    }
+
+    const safeSlug = hostname.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'host';
+    const hostId = `${safeSlug}-${crypto.randomBytes(4).toString('hex')}`;
+    const identity: HostDeviceIdentity = {
+      hostId,
+      name: hostname,
+      hostname,
+      platform,
+    };
+    try {
+      fs.mkdirSync(this.store.getDataDir(), { recursive: true });
+      fs.writeFileSync(identityFile, JSON.stringify(identity, null, 2), 'utf8');
+    } catch {
+      // Keep in-memory identity if disk write fails
+    }
+    this.hostIdentity = identity;
+    return identity;
+  }
+
+  private handleRemoteStageUpdate(task: Task, stage: LifecycleStage): void {
+    const existing = this.store.getTaskById(task.id);
+    if (!existing || existing.stage === stage) return;
+
+    const flags = stageToFlags(stage);
+    const updated = this.store.updateTask(existing.id, (t) => ({
+      ...t,
+      stage,
+      checked: flags.is_completed,
+      progressPercent: defaultProgressForStage(stage),
+      updatedAt: new Date().toISOString(),
+    }));
+
+    if (updated && !updated.isDraft) {
+      this.watcher.ignoreBriefly(updated.id);
+      try {
+        this.provisioner.writeStatusFile(updated.workspacePath, buildStatusFromTask(updated, 'mobile-web'));
+      } catch {
+        // ignore if workspace moved/deleted
+      }
+    }
+
+    if (updated) {
+      void this.firebaseSync.syncTask(updated, false);
+      vscode.window.showInformationMessage(`${updated.code}: Status changed to ${STAGE_LABELS[stage]} from Web UI.`);
+      this.broadcast({
+        type: 'toast',
+        level: 'info',
+        message: `${updated.code}: Status updated to ${STAGE_LABELS[stage]} from Web UI.`,
+      });
+    }
+  }
+
+  private async handleRemoteTaskRequest(
+    request: RemoteTaskRequest
+  ): Promise<{ ok: boolean; taskCode?: string; error?: string }> {
+    const settings = this.getSettings();
+    const discovered = this.store.getRepos();
+    const overrides = this.store.getBranchOverrides();
+    const repoById = new Map(discovered.map((r) => [r.id, r]));
+
+    const resolvedRepos: TaskRepoRef[] = [];
+    const seenIds = new Set<string>();
+
+    const addRepoById = (repoId: string, requestedBranch?: string) => {
+      if (seenIds.has(repoId)) return;
+      const found = repoById.get(repoId);
+      if (!found) return;
+      seenIds.add(repoId);
+      resolvedRepos.push({
+        repoId: found.id,
+        name: found.name,
+        localPath: found.localPath,
+        baseBranch: requestedBranch?.trim() || overrides[found.id] || found.baseBranch || settings.defaultBaseBranch || 'development',
+        remoteName: found.remoteName || 'origin',
+        mode: 'existing',
+      });
+    };
+
+    for (const reqRepo of request.repos ?? []) {
+      addRepoById(reqRepo.id, reqRepo.baseBranch);
+    }
+
+    const isDraft = request.mode === 'draft';
+    const result = await this.createTaskInternal(
+      {
+        code: request.code,
+        title: request.title,
+        description: request.description || '',
+        priority: request.priority || 'P2',
+        projectId: request.projectId || undefined,
+        repos: resolvedRepos,
+        attachments: [],
+        launchAfterCreate: Boolean(request.launchAfterCreate && !isDraft),
+        isDraft,
+      },
+      isDraft
+    );
+
+    if (result.ok) {
+      vscode.window.showInformationMessage(
+        `${result.taskCode}: ${isDraft ? 'Draft' : 'Workspace task'} created from Web UI.`
+      );
+      this.broadcast({
+        type: 'toast',
+        level: 'info',
+        message: result.message || `Created ${result.taskCode} from Web UI.`,
+      });
+    } else {
+      vscode.window.showWarningMessage(`Web UI task request failed: ${result.error}`);
+    }
+
+    return {
+      ok: result.ok,
+      taskCode: result.taskCode,
+      error: result.error,
+    };
+  }
+
   private async handleCreateTask(
     webview: vscode.Webview,
     requestId: string,
     payload: CreateTaskPayload,
     isDraft: boolean
   ): Promise<void> {
+    const result = await this.createTaskInternal(payload, isDraft);
+    this.post(webview, {
+      type: 'actionResult',
+      requestId,
+      ok: result.ok,
+      ...(result.message ? { message: result.message } : {}),
+      ...(result.error ? { error: result.error } : {}),
+      ...(result.taskId ? { data: { taskId: result.taskId } } : {}),
+    });
+  }
+
+  private async createTaskInternal(
+    payload: CreateTaskPayload,
+    isDraft: boolean
+  ): Promise<{ ok: boolean; taskId?: string; taskCode?: string; message?: string; error?: string }> {
     const title = payload.title.trim();
     const code = normalizeTaskCode(payload.code);
 
     if (!title) {
-      this.post(webview, { type: 'actionResult', requestId, ok: false, error: 'Task title is required.' });
-      return;
+      return { ok: false, error: 'Task title is required.' };
     }
     if (!isValidTaskCode(code)) {
-      this.post(webview, {
-        type: 'actionResult',
-        requestId,
+      return {
         ok: false,
         error: 'Task code must be exactly 5 alphanumeric characters (e.g., SEC01).',
-      });
-      return;
+      };
     }
     if (this.store.getTaskByCode(code)) {
-      this.post(webview, {
-        type: 'actionResult',
-        requestId,
+      return {
         ok: false,
         error: `Task code "${code}" is already in use.`,
-      });
-      return;
+      };
     }
     if (!isDraft && (!payload.repos || payload.repos.length === 0)) {
-      this.post(webview, {
-        type: 'actionResult',
-        requestId,
+      return {
         ok: false,
         error: 'Select at least one repository (type @repo_name) for the dedicated workspace.',
-      });
-      return;
+      };
     }
 
     const settings = this.getSettings();
@@ -672,14 +827,12 @@ export class TaskManagerController implements vscode.Disposable {
 
     if (isDraft) {
       this.store.addTask(task);
-      this.post(webview, {
-        type: 'actionResult',
-        requestId,
+      return {
         ok: true,
+        taskId: task.id,
+        taskCode: code,
         message: `Saved draft ${code}. Click Execute Task when you are ready to run it.`,
-        data: { taskId: task.id },
-      });
-      return;
+      };
     }
 
     try {
@@ -712,20 +865,17 @@ export class TaskManagerController implements vscode.Disposable {
         vscode.window.showWarningMessage(`${code}: ${provResult.warnings.join(' | ')}`);
       }
 
-      this.post(webview, {
-        type: 'actionResult',
-        requestId,
+      return {
         ok: true,
+        taskId: task.id,
+        taskCode: code,
         message: `Created ${code} with ${task.repos.length} repo worktree${task.repos.length === 1 ? '' : 's'}.${launchMsg}`,
-        data: { taskId: task.id },
-      });
+      };
     } catch (err) {
-      this.post(webview, {
-        type: 'actionResult',
-        requestId,
+      return {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
-      });
+      };
     }
   }
 
