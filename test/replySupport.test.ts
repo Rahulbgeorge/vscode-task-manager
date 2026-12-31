@@ -16,6 +16,7 @@ import {
   decodeFirestoreFields,
   encodeFirestoreFields,
   normalizeQuestionOptions,
+  sanitizeHostDeviceForSync,
   sanitizeTaskForSync,
   sanitizeWorkspaceGroupForSync,
 } from '../src/utils/replyUtils';
@@ -252,4 +253,83 @@ test('sanitizeTaskForSync includes projectId and workspaceGroupName when provide
   assert.equal(synced.projectId, 'wg-1');
   assert.equal(synced.workspaceGroupName, 'Fullstack App');
   assert.deepEqual(synced.repoNames, ['web-frontend', 'api-backend']);
+});
+
+test('sanitizeHostDeviceForSync strips local paths and includes branch overrides & workspaces', () => {
+  const repos: DiscoveredRepo[] = [
+    {
+      id: 'r-1',
+      name: 'ai-task-manager',
+      localPath: '/Users/secret/ai-task-manager',
+      rootSpace: '/Users/secret',
+      relativeGroup: 'tools',
+      baseBranch: 'main',
+      remoteName: 'origin',
+      isWorktree: false,
+      lastScannedAt: '2026-12-31T00:00:00.000Z',
+    },
+  ];
+  const projects: Project[] = [
+    {
+      id: 'p-1',
+      name: 'Core Tools',
+      description: 'Internal dev tools',
+      repoIds: ['r-1'],
+      createdAt: '2026-12-31T00:00:00.000Z',
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    },
+  ];
+
+  const host = sanitizeHostDeviceForSync({
+    hostId: 'macbook-abc12345',
+    name: 'MacBook Pro',
+    hostname: 'macbook.local',
+    platform: 'darwin',
+    repos,
+    projects,
+    branchOverrides: { 'r-1': 'development' },
+  });
+
+  assert.equal(host.hostId, 'macbook-abc12345');
+  assert.equal(host.name, 'MacBook Pro');
+  assert.equal(host.platform, 'darwin');
+  assert.equal(host.repos.length, 1);
+  assert.equal(host.repos[0].baseBranch, 'development');
+  assert.equal(host.repos[0].relativeGroup, 'tools');
+  assert.equal(host.workspaces.length, 1);
+  assert.deepEqual(host.workspaces[0].repoNames, ['ai-task-manager']);
+  assert.equal(JSON.stringify(host).includes('/Users/secret'), false);
+});
+
+test('sanitizeTaskForSync mirrors isDraft and host device info', () => {
+  const draft: Task = {
+    id: 't3',
+    code: 'DRF01',
+    title: 'Draft from mobile',
+    description: 'Create later',
+    priority: 'P1',
+    checked: false,
+    stage: 'created',
+    repos: [],
+    workspacePath: '/w/DRF01',
+    workspaceFile: '/w/DRF01/DRF01.code-workspace',
+    branchName: 'task/DRF01',
+    attachments: [],
+    prUrls: [],
+    progressPercent: 0,
+    statusSummary: 'Draft saved',
+    blockers: [],
+    isDraft: true,
+    archived: false,
+    createdAt: '2026-12-31T00:00:00.000Z',
+    updatedAt: '2026-12-31T00:00:00.000Z',
+  };
+
+  const synced = sanitizeTaskForSync(draft, {
+    hostDeviceId: 'macbook-abc12345',
+    hostDeviceName: 'MacBook Pro',
+  });
+  assert.equal(synced.isDraft, true);
+  assert.equal(synced.hostDeviceId, 'macbook-abc12345');
+  assert.equal(synced.hostDeviceName, 'MacBook Pro');
 });

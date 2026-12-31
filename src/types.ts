@@ -59,9 +59,63 @@ export interface SyncedWorkspaceGroup {
   repoIds: string[];
   repoNames: string[];
   repos: WorkspaceGroupRepo[];
+  hostDeviceId?: string;
+  hostDeviceName?: string;
   createdAt: string;
   updatedAt: string;
   lastSyncedAt: string;
+}
+
+export interface HostSyncedRepo {
+  id: string;
+  name: string;
+  baseBranch: string;
+  remoteName?: string;
+  relativeGroup?: string;
+}
+
+export interface HostSyncedWorkspace {
+  id: string;
+  name: string;
+  description?: string;
+  repoIds: string[];
+  repoNames: string[];
+}
+
+export interface HostDevice {
+  hostId: string;
+  name: string;
+  hostname: string;
+  platform: string;
+  repos: HostSyncedRepo[];
+  workspaces: HostSyncedWorkspace[];
+  lastSeenAt: string;
+  updatedAt: string;
+}
+
+export interface RemoteTaskRequestRepo {
+  id: string;
+  name: string;
+  baseBranch?: string;
+}
+
+export interface RemoteTaskRequest {
+  id: string;
+  targetHostId: string;
+  targetHostName?: string;
+  code: string;
+  title: string;
+  description: string;
+  priority: Priority;
+  mode: 'draft' | 'workspace';
+  projectId?: string;
+  repos: RemoteTaskRequestRepo[];
+  launchAfterCreate?: boolean;
+  status: 'queued' | 'processed' | 'failed';
+  taskCode?: string;
+  error?: string;
+  createdAt: string;
+  processedAt?: string;
 }
 
 export interface ContextAttachment {
@@ -215,6 +269,9 @@ export interface SyncedTask {
   branchName: string;
   projectId?: string;
   workspaceGroupName?: string;
+  hostDeviceId?: string;
+  hostDeviceName?: string;
+  isDraft?: boolean;
   prUrls: string[];
   blockers: string[];
   waitingForReply: boolean;
