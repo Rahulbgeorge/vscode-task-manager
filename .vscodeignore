@@ -1,0 +1,38 @@
+# Source & build inputs
+src/**
+webview-ui/**
+mobile-web/**
+test/**
+dist-test/**
+
+# Dev & config files
+.vscode/**
+.gitignore
+.DS_Store
+esbuild.mjs
+vite.config.ts
+tsconfig.json
+tsconfig.webview.json
+package-lock.json
+node_modules/**
+
+# Firebase & environment files
+.firebase/**
+.firebaserc
+firebase.json
+firestore.rules
+firestore.indexes.json
+.env
+.env.*
+**/.env
+**/.env.*
+*firebase-adminsdk*.json
+firebase-service-account.json
+
+# Build artifacts & source maps
+**/*.map
+*.vsix
+
+# Non-extension docs
+SETUP.md
+ai-task-manager.md
