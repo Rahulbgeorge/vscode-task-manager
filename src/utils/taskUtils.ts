@@ -245,3 +245,85 @@ export function fuzzyScore(query: string, target: string): number {
   }
   return qi === q.length ? score : 0;
 }
+
+export const DESCRIPTION_PREVIEW_WORDS = 100;
+
+export function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+export function truncateWords(
+  text: string,
+  maxWords = DESCRIPTION_PREVIEW_WORDS
+): { text: string; isTruncated: boolean; wordCount: number } {
+  const normalized = text.trim();
+  if (!normalized) {
+    return { text: '', isTruncated: false, wordCount: 0 };
+  }
+  const matches = normalized.match(/\S+/g) || [];
+  const wordCount = matches.length;
+  if (wordCount <= maxWords) {
+    return { text: normalized, isTruncated: false, wordCount };
+  }
+
+  // Slice preserving original whitespace/newlines up to the end of the maxWords-th word
+  let seen = 0;
+  let cutIndex = normalized.length;
+  const wordRegex = /\S+/g;
+  let match: RegExpExecArray | null;
+  while ((match = wordRegex.exec(normalized)) !== null) {
+    seen += 1;
+    if (seen === maxWords) {
+      cutIndex = match.index + match[0].length;
+      break;
+    }
+  }
+  return {
+    text: `${normalized.slice(0, cutIndex)}…`,
+    isTruncated: true,
+    wordCount,
+  };
+}
+
+export type TaskAssociationDisplay =
+  | { kind: 'workspace'; label: string }
+  | { kind: 'repos'; label: string }
+  | { kind: 'none'; label: string };
+
+/**
+ * Display priority for task association:
+ * 1. Workspace group name (if assigned)
+ * 2. Comma-separated repository names (if any)
+ * 3. Subtle "No repo" label for standalone tasks
+ */
+export function getTaskAssociationDisplay(params: {
+  workspaceName?: string;
+  repoNames: string[];
+}): TaskAssociationDisplay {
+  const ws = params.workspaceName?.trim();
+  if (ws) {
+    return { kind: 'workspace', label: ws };
+  }
+  const cleanedRepos = params.repoNames.map((r) => r.trim()).filter(Boolean);
+  if (cleanedRepos.length > 0) {
+    return { kind: 'repos', label: cleanedRepos.join(', ') };
+  }
+  return { kind: 'none', label: 'No repo' };
+}
+
+export function formatTaskTimestamp(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}

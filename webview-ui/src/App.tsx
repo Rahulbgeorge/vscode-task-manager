@@ -35,7 +35,13 @@ import type {
   UpdateTaskPayload,
   WorkdocFileKey,
 } from '../../src/types';
-import { STAGE_LABELS } from '../../src/utils/taskUtils';
+import {
+  DESCRIPTION_PREVIEW_WORDS,
+  STAGE_LABELS,
+  formatTaskTimestamp,
+  getTaskAssociationDisplay,
+  truncateWords,
+} from '../../src/utils/taskUtils';
 import { CreateTaskModal } from './components/CreateTaskModal';
 import { ProjectsDrawer } from './components/ProjectsDrawer';
 import { SettingsDrawer } from './components/SettingsDrawer';
@@ -84,6 +90,7 @@ export const App: React.FC = () => {
   const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<Set<string> | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [expandedDescIds, setExpandedDescIds] = useState<Set<string>>(new Set());
   const [executingIds, setExecutingIds] = useState<Set<string>>(new Set());
   const [raisingPrIds, setRaisingPrIds] = useState<Set<string>>(new Set());
 
@@ -280,6 +287,15 @@ export const App: React.FC = () => {
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleDescExpand = (id: string) => {
+    setExpandedDescIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -617,10 +633,20 @@ export const App: React.FC = () => {
         ) : (
           filteredTasks.map((task) => {
             const expanded = expandedIds.has(task.id);
+            const descExpanded = expandedDescIds.has(task.id);
             const stageStyle = STAGE_STYLES[task.stage];
             const projectName = task.projectId
               ? snapshot.projects.find((p) => p.id === task.projectId)?.name
               : undefined;
+            const isStandalone = task.repos.length === 0;
+            const association = getTaskAssociationDisplay({
+              workspaceName: projectName,
+              repoNames: task.repos.map((r) => r.name),
+            });
+            const statusTimestampIso = task.lastSyncedAt || task.updatedAt || task.createdAt;
+            const statusTimestamp = formatTaskTimestamp(statusTimestampIso);
+            const createdTimestamp = formatTaskTimestamp(task.createdAt);
+            const descPreview = truncateWords(task.description || '', DESCRIPTION_PREVIEW_WORDS);
 
             return (
               <div
@@ -695,6 +721,17 @@ export const App: React.FC = () => {
                         </span>
                       )}
 
+                      {statusTimestamp && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10.5px] shrink-0"
+                          style={{ color: 'var(--fg-muted)' }}
+                          title={`Status updated: ${new Date(statusTimestampIso).toLocaleString()}${createdTimestamp ? `\nCreated: ${new Date(task.createdAt).toLocaleString()}` : ''}`}
+                        >
+                          <Clock className="w-3 h-3 opacity-75" />
+                          {statusTimestamp}
+                        </span>
+                      )}
+
                       {task.syncError && (
                         <span className="inline-flex items-center gap-1 text-[10.5px] text-red-400" title={task.syncError}>
                           <AlertTriangle className="w-3.5 h-3.5" />
@@ -703,16 +740,27 @@ export const App: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Meta row */}
+                    {/* Meta row: Workspace first, else list of repo names */}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-                      <span className="inline-flex items-center gap-1">
-                        <FolderGit2 className="w-3 h-3" />
-                        {task.repos.map((r) => r.name).join(', ')}
-                      </span>
-                      {projectName && (
-                        <span className="inline-flex items-center gap-1">
+                      {association.kind === 'workspace' && (
+                        <span
+                          className="inline-flex items-center gap-1 text-purple-300"
+                          title={task.repos.length > 0 ? `Repos: ${task.repos.map((r) => r.name).join(', ')}` : 'Workspace group'}
+                        >
                           <Layers className="w-3 h-3 text-purple-400" />
-                          {projectName}
+                          {association.label}
+                        </span>
+                      )}
+                      {association.kind === 'repos' && (
+                        <span className="inline-flex items-center gap-1">
+                          <FolderGit2 className="w-3 h-3" />
+                          {association.label}
+                        </span>
+                      )}
+                      {association.kind === 'none' && (
+                        <span className="inline-flex items-center gap-1 opacity-75">
+                          <FolderGit2 className="w-3 h-3" />
+                          No repo
                         </span>
                       )}
                       {task.attachments.length > 0 && (
@@ -732,6 +780,24 @@ export const App: React.FC = () => {
                       )}
                     </div>
 
+                    {/* Description preview with More / Show less toggle (>100 words) */}
+                    {task.description && (
+                      <div className="mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--fg)', opacity: 0.9 }}>
+                        <p className="whitespace-pre-wrap break-words">
+                          {descExpanded || !descPreview.isTruncated ? task.description.trim() : descPreview.text}
+                        </p>
+                        {descPreview.isTruncated && (
+                          <button
+                            type="button"
+                            onClick={() => toggleDescExpand(task.id)}
+                            className="mt-1 text-[11px] font-medium text-sky-400 hover:text-sky-300 hover:underline"
+                          >
+                            {descExpanded ? 'Show less' : `More (${descPreview.wordCount} words)`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     {/* Thin Progress bar */}
                     <div className="mt-2 h-1 w-full rounded-full overflow-hidden" style={{ background: 'rgba(148,163,184,0.12)' }}>
                       <div
@@ -746,9 +812,18 @@ export const App: React.FC = () => {
                     {/* Expanded details */}
                     {expanded && (
                       <div className="mt-2.5 pt-2.5 border-t space-y-2 text-xs" style={{ borderColor: 'var(--border)' }}>
-                        <p className="whitespace-pre-wrap" style={{ color: task.description ? 'var(--fg)' : 'var(--fg-muted)' }}>
-                          {task.description || task.title}
-                        </p>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
+                          {createdTimestamp && <span>Created: {createdTimestamp}</span>}
+                          {statusTimestamp && <span>Updated: {statusTimestamp}</span>}
+                          {association.kind === 'workspace' && task.repos.length > 0 && (
+                            <span>Repos: {task.repos.map((r) => r.name).join(', ')}</span>
+                          )}
+                        </div>
+                        {!task.description && (
+                          <p className="italic" style={{ color: 'var(--fg-muted)' }}>
+                            No description provided.
+                          </p>
+                        )}
                         {task.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {task.attachments.map((att) => (
@@ -800,6 +875,18 @@ export const App: React.FC = () => {
                         )}
                         {isSidebar ? 'Run' : 'Execute Task'}
                       </button>
+                    ) : isStandalone ? (
+                      !task.checked && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateTask({ id: task.id, stage: 'completed', checked: true })}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                          title="Mark task as completed"
+                        >
+                          <Check className="w-3 h-3" />
+                          {isSidebar ? 'Done' : 'Complete'}
+                        </button>
+                      )
                     ) : (
                       <>
                         {task.stage === 'under_completion' && (

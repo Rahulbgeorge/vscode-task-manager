@@ -286,7 +286,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !codeValid || codeDuplicate || selectedRepos.length === 0) return;
+    if (!title.trim() || !codeValid || codeDuplicate) return;
     onSubmit({
       code,
       title: title.trim(),
@@ -295,7 +295,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
       projectId: projectId || undefined,
       repos: selectedRepos,
       attachments,
-      launchAfterCreate,
+      launchAfterCreate: selectedRepos.length > 0 ? launchAfterCreate : false,
       isDraft: false,
     });
   };
@@ -316,7 +316,8 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   };
 
   const canSaveDraft = Boolean(title.trim()) && codeValid && !codeDuplicate && !submitting;
-  const canSubmit = canSaveDraft && selectedRepos.length > 0;
+  const canSubmit = canSaveDraft;
+  const isStandalone = selectedRepos.length === 0;
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4">
@@ -329,9 +330,15 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
           style={{ borderColor: 'var(--border)' }}
         >
           <div>
-            <h2 className="text-sm font-semibold">New Task & Dedicated Workspace</h2>
+            <h2 className="text-sm font-semibold">{isStandalone ? 'New Task' : 'New Task & Dedicated Workspace'}</h2>
             <p className="text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-              Creates isolated git worktrees (<code>{code || 'CODE'}_&lt;repo&gt;</code>) and <code>workdoc/</code> sync files.
+              {isStandalone
+                ? 'Creates a standalone task you can track and mark completed manually (no repo required).'
+                : (
+                  <>
+                    Creates isolated git worktrees (<code>{code || 'CODE'}_&lt;repo&gt;</code>) and <code>workdoc/</code> sync files.
+                  </>
+                )}
             </p>
           </div>
           <button
@@ -463,7 +470,8 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
           <div className="relative">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
               <label className="text-xs font-medium">
-                Workspace Repos * <span style={{ color: 'var(--fg-muted)' }}>(@repo_name, new repo, or existing folder)</span>
+                Workspace Repos (optional){' '}
+                <span style={{ color: 'var(--fg-muted)' }}>(@repo_name, new repo, or leave empty for a standalone task)</span>
               </label>
               <div className="flex items-center gap-1.5">
                 <button
@@ -765,29 +773,35 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
           </div>
 
           {/* Auto-launch toggle */}
-          <label className="flex items-center gap-2 text-xs select-none cursor-pointer">
-            <input
-              type="checkbox"
-              checked={launchAfterCreate}
-              onChange={(e) => setLaunchAfterCreate(e.target.checked)}
-              className="rounded accent-blue-500"
-            />
-            <span>
-              Launch workspace in{' '}
-              <strong>
-                {effectiveEditor
-                  ? `${effectiveEditor.label}${effectiveEditor.source === 'auto' ? ' (auto)' : ''}`
-                  : settings.editor}
-              </strong>
-              {settings.launchCommand ? (
-                <>
-                  {' '}
-                  and run <code>{settings.launchCommand}</code>
-                </>
-              ) : null}{' '}
-              after creation
-            </span>
-          </label>
+          {!isStandalone ? (
+            <label className="flex items-center gap-2 text-xs select-none cursor-pointer">
+              <input
+                type="checkbox"
+                checked={launchAfterCreate}
+                onChange={(e) => setLaunchAfterCreate(e.target.checked)}
+                className="rounded accent-blue-500"
+              />
+              <span>
+                Launch workspace in{' '}
+                <strong>
+                  {effectiveEditor
+                    ? `${effectiveEditor.label}${effectiveEditor.source === 'auto' ? ' (auto)' : ''}`
+                    : settings.editor}
+                </strong>
+                {settings.launchCommand ? (
+                  <>
+                    {' '}
+                    and run <code>{settings.launchCommand}</code>
+                  </>
+                ) : null}{' '}
+                after creation
+              </span>
+            </label>
+          ) : (
+            <p className="text-[11px]" style={{ color: 'var(--fg-muted)' }}>
+              No repository attached — this task will be created without git worktrees and can be manually marked as completed.
+            </p>
+          )}
         </form>
 
         <div
@@ -827,12 +841,12 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
               {submitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Provisioning…
+                  {isStandalone ? 'Creating…' : 'Provisioning…'}
                 </>
               ) : (
                 <>
                   <Rocket className="w-3.5 h-3.5" />
-                  Create Workspace
+                  {isStandalone ? 'Create Task' : 'Create Workspace'}
                 </>
               )}
             </button>

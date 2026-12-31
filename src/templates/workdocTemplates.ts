@@ -2,9 +2,11 @@ import type { Task, WorkspaceStatusFile } from '../types';
 import { PRIORITY_LABELS, buildStatusFromTask } from '../utils/taskUtils';
 
 export function buildTaskMarkdown(task: Task): string {
-  const repoLines = task.repos.map(
-    (r) => `- \`${task.code}_${r.name}/\` — base branch: \`${r.baseBranch}\` (task branch: \`${task.branchName}\`, source: \`${r.localPath}\`)`
-  );
+  const repoLines = task.repos.length === 0
+    ? ['- _None attached (standalone task)_']
+    : task.repos.map(
+        (r) => `- \`${task.code}_${r.name}/\` — base branch: \`${r.baseBranch}\` (task branch: \`${task.branchName}\`, source: \`${r.localPath}\`)`
+      );
 
   const taskRepoMap = new Map(task.repos.map((r) => [r.repoId, r]));
   const attachmentLines = task.attachments.length === 0
@@ -116,7 +118,7 @@ export function buildPlanMarkdown(task: Task): string {
 
 ## Objectives
 - [ ] Review \`workdoc/TASK.md\` and attached context files
-- [ ] Break down changes across workspace repos: ${task.repos.map((r) => `\`${task.code}_${r.name}\``).join(', ')}
+- [ ] Break down changes across workspace repos: ${task.repos.length > 0 ? task.repos.map((r) => `\`${task.code}_${r.name}\``).join(', ') : '_None attached (standalone task)_'}
 
 ## Steps
 1. _Add detailed plan steps here._
@@ -130,7 +132,7 @@ export function buildProgressMarkdown(task: Task): string {
   return `# Progress Log — ${task.code}
 
 ## ${new Date().toISOString().slice(0, 10)}
-- Workspace created with repos: ${task.repos.map((r) => `\`${task.code}_${r.name}\` (${r.baseBranch})`).join(', ')}
+- Workspace created with repos: ${task.repos.length > 0 ? task.repos.map((r) => `\`${task.code}_${r.name}\` (${r.baseBranch})`).join(', ') : '_None attached (standalone task)_'}
 - Initial branch: \`${task.branchName}\`
 `;
 }
