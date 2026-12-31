@@ -619,16 +619,6 @@ export class TaskManagerController implements vscode.Disposable {
       });
       return;
     }
-    if (!isDraft && (!payload.repos || payload.repos.length === 0)) {
-      this.post(webview, {
-        type: 'actionResult',
-        requestId,
-        ok: false,
-        error: 'Select at least one repository (type @repo_name) for the dedicated workspace.',
-      });
-      return;
-    }
-
     const settings = this.getSettings();
     const { workspacePath, workspaceFile } = this.provisioner.computeWorkspacePaths(
       settings.workspacesRoot,
@@ -643,6 +633,7 @@ export class TaskManagerController implements vscode.Disposable {
       baseBranch: r.baseBranch.trim() || settings.defaultBaseBranch || 'development',
     }));
     const hadNewOrInitRepo = resolvedRepos.some((r) => r.mode === 'new_repo' || r.mode === 'init_existing');
+    const isStandalone = resolvedRepos.length === 0;
 
     const task: Task = {
       id: crypto.randomUUID(),
@@ -662,7 +653,9 @@ export class TaskManagerController implements vscode.Disposable {
       progressPercent: 0,
       statusSummary: isDraft
         ? 'Draft saved — click Execute Task to provision workspace and start.'
-        : 'Workspace provisioned and ready to start.',
+        : isStandalone
+          ? 'Standalone task (no repo attached) — mark completed when done.'
+          : 'Workspace provisioned and ready to start.',
       blockers: [],
       isDraft,
       archived: false,
@@ -677,6 +670,18 @@ export class TaskManagerController implements vscode.Disposable {
         requestId,
         ok: true,
         message: `Saved draft ${code}. Click Execute Task when you are ready to run it.`,
+        data: { taskId: task.id },
+      });
+      return;
+    }
+
+    if (isStandalone) {
+      this.store.addTask(task);
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: true,
+        message: `Created task ${code} without a repository.`,
         data: { taskId: task.id },
       });
       return;
@@ -837,6 +842,15 @@ export class TaskManagerController implements vscode.Disposable {
         requestId,
         ok: false,
         error: `Draft ${task.code} has no workspace yet. Execute the task first.`,
+      });
+      return;
+    }
+    if (!task.repos || task.repos.length === 0) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId,
+        ok: false,
+        error: `Task ${task.code} has no repositories attached to raise a pull request from.`,
       });
       return;
     }
@@ -1037,6 +1051,15 @@ export class TaskManagerController implements vscode.Disposable {
 
     if (task.isDraft) {
       await this.handleExecuteTask(webview, msg.requestId, msg.taskId, msg.withCli, msg.editorOverride, msg.openChat);
+      return;
+    }
+    if (!task.repos || task.repos.length === 0) {
+      this.post(webview, {
+        type: 'actionResult',
+        requestId: msg.requestId,
+        ok: false,
+        error: `Task ${task.code} is a standalone task with no repository workspace to open.`,
+      });
       return;
     }
 

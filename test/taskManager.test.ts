@@ -14,17 +14,24 @@ import { TaskStore } from '../src/store/TaskStore';
 import {
   buildAgentPromptMarkdown,
   buildCodeWorkspaceJson,
+  buildPlanMarkdown,
+  buildProgressMarkdown,
   buildTaskMarkdown,
 } from '../src/templates/workdocTemplates';
 import type { Task } from '../src/types';
 import {
+  DESCRIPTION_PREVIEW_WORDS,
   PIPELINE_STAGES,
   STAGE_LABELS,
+  countWords,
+  formatTaskTimestamp,
   fuzzyScore,
+  getTaskAssociationDisplay,
   isValidTaskCode,
   normalizeTaskCode,
   reconcileStatusFile,
   suggestTaskCode,
+  truncateWords,
 } from '../src/utils/taskUtils';
 
 function initTempRepo(repoDir: string, branch = 'development'): void {
@@ -95,6 +102,78 @@ describe('taskUtils', () => {
   it('scores fuzzy repo matches cleanly', () => {
     assert.ok(fuzzyScore('auth', 'auth-service') > fuzzyScore('auth', 'gateway-authorization'));
     assert.equal(fuzzyScore('zzz', 'auth-service'), 0);
+  });
+
+  it('counts and truncates description words at the 100-word threshold', () => {
+    assert.equal(DESCRIPTION_PREVIEW_WORDS, 100);
+    assert.equal(countWords(''), 0);
+    assert.equal(countWords('  one   two\nthree  '), 3);
+
+    const exactly100 = Array.from({ length: 100 }, (_, i) => `word${i + 1}`).join(' ');
+    const r100 = truncateWords(exactly100, 100);
+    assert.equal(r100.isTruncated, false);
+    assert.equal(r100.wordCount, 100);
+    assert.equal(r100.text, exactly100);
+
+    const over100 = Array.from({ length: 125 }, (_, i) => `word${i + 1}`).join(' ');
+    const r125 = truncateWords(over100, 100);
+    assert.equal(r125.isTruncated, true);
+    assert.equal(r125.wordCount, 125);
+    assert.ok(r125.text.endsWith('…'));
+    assert.equal(countWords(r125.text.slice(0, -1)), 100);
+  });
+
+  it('prioritizes workspace name over repository names for association display', () => {
+    assert.deepEqual(
+      getTaskAssociationDisplay({ workspaceName: 'Core Platform', repoNames: ['api', 'web'] }),
+      { kind: 'workspace', label: 'Core Platform' }
+    );
+    assert.deepEqual(
+      getTaskAssociationDisplay({ workspaceName: '   ', repoNames: ['api', 'web'] }),
+      { kind: 'repos', label: 'api, web' }
+    );
+    assert.deepEqual(
+      getTaskAssociationDisplay({ repoNames: ['only-repo'] }),
+      { kind: 'repos', label: 'only-repo' }
+    );
+    assert.deepEqual(
+      getTaskAssociationDisplay({ repoNames: [] }),
+      { kind: 'none', label: 'No repo' }
+    );
+  });
+
+  it('formats valid task timestamps and handles empty/invalid values', () => {
+    assert.equal(formatTaskTimestamp(undefined), '');
+    assert.equal(formatTaskTimestamp('not-a-date'), '');
+    const formatted = formatTaskTimestamp('2026-12-31T03:30:00.000Z');
+    assert.ok(formatted.length > 0);
+  });
+
+  it('renders standalone task templates cleanly when no repos are attached', () => {
+    const standaloneTask: Task = {
+      id: 't-empty',
+      code: 'EMP01',
+      title: 'Manual checklist task',
+      description: 'Standalone task with no connected repository.',
+      priority: 'P2',
+      checked: false,
+      stage: 'created',
+      repos: [],
+      workspacePath: '/tmp/EMP01',
+      workspaceFile: '/tmp/EMP01/EMP01.code-workspace',
+      branchName: 'task/EMP01',
+      attachments: [],
+      prUrls: [],
+      progressPercent: 0,
+      statusSummary: '',
+      blockers: [],
+      archived: false,
+      createdAt: '2026-12-31T03:30:00.000Z',
+      updatedAt: '2026-12-31T03:30:00.000Z',
+    };
+    assert.match(buildTaskMarkdown(standaloneTask), /None attached \(standalone task\)/);
+    assert.match(buildPlanMarkdown(standaloneTask), /None attached \(standalone task\)/);
+    assert.match(buildProgressMarkdown(standaloneTask), /None attached \(standalone task\)/);
   });
 });
 

@@ -162,6 +162,57 @@ const STAGE_LABEL: Record<LifecycleStage, string> = {
   blocked: 'blocked',
 };
 
+const DESCRIPTION_PREVIEW_WORDS = 100;
+
+function truncateWords(
+  text: string,
+  maxWords = DESCRIPTION_PREVIEW_WORDS
+): { text: string; isTruncated: boolean; wordCount: number } {
+  const normalized = text.trim();
+  if (!normalized) return { text: '', isTruncated: false, wordCount: 0 };
+  const matches = normalized.match(/\S+/g) || [];
+  const wordCount = matches.length;
+  if (wordCount <= maxWords) return { text: normalized, isTruncated: false, wordCount };
+  let seen = 0;
+  let cutIndex = normalized.length;
+  const wordRegex = /\S+/g;
+  let match: RegExpExecArray | null;
+  while ((match = wordRegex.exec(normalized)) !== null) {
+    seen += 1;
+    if (seen === maxWords) {
+      cutIndex = match.index + match[0].length;
+      break;
+    }
+  }
+  return { text: `${normalized.slice(0, cutIndex)}…`, isTruncated: true, wordCount };
+}
+
+function formatTaskTimestamp(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getAssociationDisplay(task: Pick<SyncedTask, 'workspaceGroupName' | 'repoNames'>): {
+  kind: 'workspace' | 'repos' | 'none';
+  label: string;
+} {
+  const ws = task.workspaceGroupName?.trim();
+  if (ws) return { kind: 'workspace', label: ws };
+  const repos = (task.repoNames || []).map((r) => r.trim()).filter(Boolean);
+  if (repos.length > 0) return { kind: 'repos', label: repos.join(', ') };
+  return { kind: 'none', label: 'No repo' };
+}
+
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -177,6 +228,7 @@ export function App() {
     return params.get('task');
   });
   const [pushStatus, setPushStatus] = useState<string>('');
+  const [expandedDescCodes, setExpandedDescCodes] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (!auth) {
@@ -477,52 +529,104 @@ export function App() {
             )}
           </div>
         ) : (
-          filteredTasks.map((task) => (
-            <button
-              key={task.code}
-              onClick={() => {
-                setSelectedCode(task.code);
-                window.history.replaceState({}, '', `/?task=${encodeURIComponent(task.code)}`);
-              }}
-              className={`w-full text-left rounded-2xl p-4 border transition ${
-                task.waitingForReply
-                  ? 'bg-amber-500/5 border-amber-500/40'
-                  : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono text-xs font-bold text-sky-400">{task.code}</span>
-                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                    {task.priority}
-                  </span>
-                  {task.workspaceGroupName && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300">
-                      {task.workspaceGroupName}
+          filteredTasks.map((task) => {
+            const association = getAssociationDisplay(task);
+            const ts = formatTaskTimestamp(task.updatedAt);
+            const descSource = task.descriptionSummary?.trim() || '';
+            const showDesc = descSource && descSource !== task.title.trim();
+            const descPreview = truncateWords(descSource, DESCRIPTION_PREVIEW_WORDS);
+            const descExpanded = expandedDescCodes.has(task.code);
+            return (
+              <div
+                key={task.code}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setSelectedCode(task.code);
+                  window.history.replaceState({}, '', `/?task=${encodeURIComponent(task.code)}`);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedCode(task.code);
+                    window.history.replaceState({}, '', `/?task=${encodeURIComponent(task.code)}`);
+                  }
+                }}
+                className={`w-full text-left rounded-2xl p-4 border transition cursor-pointer ${
+                  task.waitingForReply
+                    ? 'bg-amber-500/5 border-amber-500/40'
+                    : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono text-xs font-bold text-sky-400">{task.code}</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                      {task.priority}
                     </span>
-                  )}
-                  {task.waitingForReply && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-medium">
-                      Needs Reply
+                    {association.kind === 'workspace' ? (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300">
+                        {association.label}
+                      </span>
+                    ) : association.kind === 'repos' ? (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">
+                        {association.label}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800/70 text-slate-400">
+                        No repo
+                      </span>
+                    )}
+                    {task.waitingForReply && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-medium">
+                        Needs Reply
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className={`text-[11px] px-2 py-0.5 rounded-full ${STAGE_BADGE[task.stage]}`}>
+                      {STAGE_LABEL[task.stage]}
                     </span>
-                  )}
+                  </div>
                 </div>
-                <span className={`text-[11px] px-2 py-0.5 rounded-full ${STAGE_BADGE[task.stage]}`}>
-                  {STAGE_LABEL[task.stage]}
-                </span>
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="font-medium text-sm text-slate-100">{task.title}</div>
+                  {ts && <span className="text-[10.5px] text-slate-500 shrink-0">{ts}</span>}
+                </div>
+                {showDesc && (
+                  <div className="mt-1.5 text-xs text-slate-300/90 leading-relaxed whitespace-pre-wrap break-words">
+                    <p>{descExpanded || !descPreview.isTruncated ? descSource : descPreview.text}</p>
+                    {descPreview.isTruncated && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedDescCodes((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(task.code)) next.delete(task.code);
+                            else next.add(task.code);
+                            return next;
+                          });
+                        }}
+                        className="mt-1 text-[11px] font-medium text-sky-400 hover:text-sky-300"
+                      >
+                        {descExpanded ? 'Show less' : `More (${descPreview.wordCount} words)`}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {task.statusSummary && (
+                  <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">{task.statusSummary}</p>
+                )}
+                <div className="mt-3 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-sky-500 transition-all"
+                    style={{ width: `${task.progressPercent}%` }}
+                  />
+                </div>
               </div>
-              <div className="font-medium text-sm text-slate-100">{task.title}</div>
-              {task.statusSummary && (
-                <p className="text-xs text-slate-400 mt-1 line-clamp-2">{task.statusSummary}</p>
-              )}
-              <div className="mt-3 h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-sky-500 transition-all"
-                  style={{ width: `${task.progressPercent}%` }}
-                />
-              </div>
-            </button>
-          ))
+            );
+          })
         )}
       </main>
     </div>
@@ -597,11 +701,16 @@ function TaskDetailView({ task, onBack }: { task: SyncedTask; onBack: () => void
           <ArrowLeft className="w-4 h-4" />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="font-mono text-xs font-bold text-sky-400">{task.code}</span>
             <span className={`text-[11px] px-2 py-0.5 rounded-full ${STAGE_BADGE[task.stage]}`}>
               {STAGE_LABEL[task.stage]}
             </span>
+            {task.updatedAt && (
+              <span className="text-[10.5px] text-slate-400">
+                {formatTaskTimestamp(task.updatedAt)}
+              </span>
+            )}
           </div>
           <h2 className="text-sm font-semibold truncate">{task.title}</h2>
         </div>

@@ -32,7 +32,15 @@ import type {
   UpdateTaskPayload,
   WorkdocFileKey,
 } from '../../../src/types';
-import { LIFECYCLE_STAGES, PIPELINE_STAGES, PRIORITY_LABELS, STAGE_LABELS } from '../../../src/utils/taskUtils';
+import {
+  DESCRIPTION_PREVIEW_WORDS,
+  LIFECYCLE_STAGES,
+  PIPELINE_STAGES,
+  PRIORITY_LABELS,
+  STAGE_LABELS,
+  formatTaskTimestamp,
+  truncateWords,
+} from '../../../src/utils/taskUtils';
 
 interface TaskDetailDrawerProps {
   task: Task;
@@ -91,8 +99,13 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const [newPrUrl, setNewPrUrl] = useState('');
   const [editingDesc, setEditingDesc] = useState(false);
   const [descDraft, setDescDraft] = useState(task.description);
+  const [descExpanded, setDescExpanded] = useState(false);
 
   const stageIdx = PIPELINE_STAGES.indexOf(task.stage);
+  const isStandalone = task.repos.length === 0;
+  const descPreview = truncateWords(task.description || '', DESCRIPTION_PREVIEW_WORDS);
+  const updatedTs = formatTaskTimestamp(task.lastSyncedAt || task.updatedAt || task.createdAt);
+  const createdTs = formatTaskTimestamp(task.createdAt);
 
   const handleAddPrUrl = () => {
     const trimmed = newPrUrl.trim();
@@ -272,7 +285,20 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           )}
 
           {/* Quick Actions */}
-          {!task.isDraft && (
+          {!task.isDraft && isStandalone && !task.checked && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => onUpdate({ id: task.id, stage: 'completed', checked: true })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Mark as Completed
+              </button>
+            </div>
+          )}
+
+          {!task.isDraft && !isStandalone && (
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -389,10 +415,13 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               })}
             </div>
 
-            <div className="flex items-center justify-between text-[11px] pt-1" style={{ color: 'var(--fg-muted)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1" style={{ color: 'var(--fg-muted)' }}>
               <span>Progress: {task.progressPercent}%</span>
-              <span>
-                {task.lastSyncedAt ? `Synced ${new Date(task.lastSyncedAt).toLocaleTimeString()}` : 'Waiting for workspace update'}
+              <span
+                title={`Updated: ${new Date(task.lastSyncedAt || task.updatedAt || task.createdAt).toLocaleString()}${createdTs ? `\nCreated: ${new Date(task.createdAt).toLocaleString()}` : ''}`}
+              >
+                {task.lastSyncedAt ? `Synced ${updatedTs}` : `Updated ${updatedTs}`}
+                {createdTs ? ` · Created ${createdTs}` : ''}
               </span>
             </div>
 
@@ -463,9 +492,24 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 className="w-full px-3 py-2 text-xs"
               />
             ) : (
-              <p className="text-xs whitespace-pre-wrap" style={{ color: task.description ? 'var(--fg)' : 'var(--fg-muted)' }}>
-                {task.description || 'No extended description provided.'}
-              </p>
+              <div>
+                <p className="text-xs leading-relaxed whitespace-pre-wrap break-words" style={{ color: task.description ? 'var(--fg)' : 'var(--fg-muted)' }}>
+                  {task.description
+                    ? descExpanded || !descPreview.isTruncated
+                      ? task.description.trim()
+                      : descPreview.text
+                    : 'No extended description provided.'}
+                </p>
+                {task.description && descPreview.isTruncated && (
+                  <button
+                    type="button"
+                    onClick={() => setDescExpanded((prev) => !prev)}
+                    className="mt-1.5 text-[11px] font-medium text-sky-400 hover:text-sky-300 hover:underline"
+                  >
+                    {descExpanded ? 'Show less' : `More (${descPreview.wordCount} words)`}
+                  </button>
+                )}
+              </div>
             )}
           </section>
 
@@ -474,27 +518,38 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
             <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--fg-muted)' }}>
               Workspace Repositories ({task.repos.length})
             </h3>
-            <div className="space-y-1.5">
-              {task.repos.map((r) => (
-                <div
-                  key={r.repoId}
-                  className="flex items-center justify-between px-3 py-2 rounded-lg border text-xs"
-                  style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FolderGit2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                    <span className="font-mono truncate">{task.code}_{r.name}</span>
-                  </div>
-                  <span className="flex items-center gap-1 text-[11px] font-mono shrink-0" style={{ color: 'var(--fg-muted)' }}>
-                    <GitBranch className="w-3 h-3" />
-                    {r.baseBranch} → {task.branchName}
-                  </span>
+            {isStandalone ? (
+              <div
+                className="rounded-lg border border-dashed px-3 py-2.5 text-[11px]"
+                style={{ borderColor: 'var(--border)', color: 'var(--fg-muted)' }}
+              >
+                Standalone task — no repositories attached.
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  {task.repos.map((r) => (
+                    <div
+                      key={r.repoId}
+                      className="flex items-center justify-between px-3 py-2 rounded-lg border text-xs"
+                      style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FolderGit2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <span className="font-mono truncate">{task.code}_{r.name}</span>
+                      </div>
+                      <span className="flex items-center gap-1 text-[11px] font-mono shrink-0" style={{ color: 'var(--fg-muted)' }}>
+                        <GitBranch className="w-3 h-3" />
+                        {r.baseBranch} → {task.branchName}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <div className="text-[11px] font-mono truncate" style={{ color: 'var(--fg-muted)' }} title={task.workspacePath}>
-              {task.workspacePath}
-            </div>
+                <div className="text-[11px] font-mono truncate" style={{ color: 'var(--fg-muted)' }} title={task.workspacePath}>
+                  {task.workspacePath}
+                </div>
+              </>
+            )}
           </section>
 
           {/* Context Attachments */}
@@ -569,6 +624,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           </section>
 
           {/* workdoc/ files */}
+          {!isStandalone && (
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--fg-muted)' }}>
@@ -614,6 +670,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               </div>
             )}
           </section>
+          )}
         </div>
 
         {/* Footer */}
